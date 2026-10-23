@@ -42,8 +42,8 @@ final class EntityCatalog {
         for entityID in delta.removed where entriesByID[entityID]?.platform == nil {
             entriesByID.removeValue(forKey: entityID)
         }
-        for entityID in delta.changed.keys where entriesByID[entityID] == nil,
-            let entity = currentEntities[entityID] {
+        for entityID in delta.changed.keys {
+            guard entriesByID[entityID] == nil, let entity = currentEntities[entityID] else { continue }
             entriesByID[entityID] = Self.degradedEntry(for: entity)
         }
         revision &+= 1
