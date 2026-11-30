@@ -2,7 +2,6 @@ import SwiftUI
 
 struct HomeAssistantSettingsView: View {
     @Environment(AppContainer.self) private var container
-    @Environment(\.dismiss) private var dismiss
     @State private var localAddress = ""
     @State private var remoteAddress = ""
     @State private var automaticFallback = true
@@ -11,8 +10,7 @@ struct HomeAssistantSettingsView: View {
     @State private var isTesting = false
 
     var body: some View {
-        NavigationStack {
-            Form {
+        Form {
                 Section {
                     TextField("http://homeassistant.local:8123", text: $localAddress)
                         .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
@@ -42,16 +40,14 @@ struct HomeAssistantSettingsView: View {
                         }
                     }
                 }
-            }
-            .navigationTitle("Home Assistant")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { dismiss() } } }
-            .onAppear {
-                guard let value = container.configurationStore.configuration else { return }
-                localAddress = value.localURL?.absoluteString ?? ""
-                remoteAddress = value.remoteURL?.absoluteString ?? ""
-                automaticFallback = value.automaticFallback
-            }
+        }
+        .navigationTitle("Connexion")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard let value = container.configurationStore.configuration else { return }
+            localAddress = value.localURL?.absoluteString ?? ""
+            remoteAddress = value.remoteURL?.absoluteString ?? ""
+            automaticFallback = value.automaticFallback
         }
     }
 
@@ -96,9 +92,11 @@ struct HomeAssistantSettingsView: View {
 }
 
 #Preview("Clair") {
-    HomeAssistantSettingsView().environment(AppContainer()).preferredColorScheme(.light)
+    NavigationStack { HomeAssistantSettingsView() }
+        .environment(AppContainer()).preferredColorScheme(.light)
 }
 
 #Preview("Sombre") {
-    HomeAssistantSettingsView().environment(AppContainer()).preferredColorScheme(.dark)
+    NavigationStack { HomeAssistantSettingsView() }
+        .environment(AppContainer()).preferredColorScheme(.dark)
 }

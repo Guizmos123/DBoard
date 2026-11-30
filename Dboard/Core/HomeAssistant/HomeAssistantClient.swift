@@ -50,6 +50,7 @@ enum HAWebSocketSessionEvent: Sendable {
 
 @MainActor
 protocol HAEntityCommanding: AnyObject {
+    var activeSessionID: UUID? { get }
     func sessionEvents() -> AsyncStream<HAWebSocketSessionEvent>
     func sendCommand(type: String, payload: [String: JSONValue], timeout: Duration) async throws -> HACommandResponse
     func subscribe(
@@ -58,6 +59,98 @@ protocol HAEntityCommanding: AnyObject {
         timeout: Duration,
         eventHandler: @escaping WebSocketMessageRouter.EventHandler
     ) async throws -> HACommandResponse
+    func subscribeFiltered(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        eventHandler: @escaping WebSocketMessageRouter.EventHandler
+    ) async throws -> HACommandResponse
+    func sendFilteredCommand(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter
+    ) async throws -> HACommandResponse
+    func subscribePreparedEntities(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.EventPreparation,
+        eventHandler: @escaping WebSocketMessageRouter.EntityEventHandler
+    ) async throws -> HACommandResponse
+    func sendPreparedEntitySnapshot(
+        payload: [String: JSONValue], timeout: Duration, filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.SnapshotPreparation,
+        onSnapshot: @escaping WebSocketMessageRouter.SnapshotHandler
+    ) async throws -> HACommandResponse
+    func subscribePrepared(type: String, payload: [String: JSONValue], timeout: Duration,
+                           preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse
+    func sendPreparedCommand(type: String, payload: [String: JSONValue], timeout: Duration,
+                             preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse
+    func unsubscribe(subscriptionID: Int, timeout: Duration) async throws
+}
+
+extension HAEntityCommanding {
+    func subscribePrepared(type: String, payload: [String: JSONValue], timeout: Duration,
+                           preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse {
+        try await subscribe(type: type, payload: payload, timeout: timeout) { value in preparation(value)() }
+    }
+    func sendPreparedCommand(type: String, payload: [String: JSONValue], timeout: Duration,
+                             preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse {
+        let response = try await sendCommand(type: type, payload: payload, timeout: timeout)
+        if let result = response.result, response.success { preparation(result)() }
+        return response
+    }
+
+    // Synchronous compatibility adapters for injected clients. Production overrides
+    // both requirements and prepares typed data on the existing router actor.
+    func subscribePreparedEntities(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.EventPreparation,
+        eventHandler: @escaping WebSocketMessageRouter.EntityEventHandler
+    ) async throws -> HACommandResponse {
+        let gate = HACompactInitialGate()
+        return try await subscribeFiltered(type: type, payload: payload, timeout: timeout, filter: filter) { value in
+            guard let initial = gate.take() else { return }
+            eventHandler(preparation(value, initial))
+        }
+    }
+    func sendPreparedEntitySnapshot(
+        payload: [String: JSONValue], timeout: Duration, filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.SnapshotPreparation,
+        onSnapshot: @escaping WebSocketMessageRouter.SnapshotHandler
+    ) async throws -> HACommandResponse {
+        let response = try await sendFilteredCommand(type: "get_states", payload: payload, timeout: timeout, filter: filter)
+        guard let value = response.result else { throw HAEntityDecodingError.invalidPayload }
+        onSnapshot(try preparation(value))
+        return HACommandResponse(id: response.id, success: response.success, result: nil,
+                                 errorCode: response.errorCode, errorMessage: response.errorMessage)
+    }
+
+    // Compatibility for injected command clients; the real transport overrides these
+    // requirements so filtering happens on WebSocketMessageRouter, before MainActor.
+    func subscribeFiltered(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        eventHandler: @escaping WebSocketMessageRouter.EventHandler
+    ) async throws -> HACommandResponse {
+        try await subscribe(type: type, payload: payload, timeout: timeout) { event in
+            if let selected = filter(event) { eventHandler(selected) }
+        }
+    }
+    func sendFilteredCommand(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter
+    ) async throws -> HACommandResponse {
+        let response = try await sendCommand(type: type, payload: payload, timeout: timeout)
+        return HACommandResponse(id: response.id, success: response.success,
+            result: response.result.flatMap(filter), errorCode: response.errorCode, errorMessage: response.errorMessage)
+    }
+
+    func unsubscribe(subscriptionID: Int, timeout: Duration) async throws {
+        _ = try await sendCommand(
+            type: "unsubscribe_events",
+            payload: ["subscription": .number(Double(subscriptionID))],
+            timeout: timeout
+        )
+    }
 }
 
 @MainActor
@@ -78,6 +171,10 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
     private var configuration: HAConnectionConfiguration?
     private var token: String?
     private var activeTransport: (any WebSocketTransport)?
+    private var activeAttemptID: UUID?
+    private var handshakeTask: Task<String, Error>?
+    private var closingTransportTask: Task<Void, Never>?
+    private var connectionWaiters: [CheckedContinuation<Void, Never>] = []
     private var socketMonitorTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var pathMonitorTask: Task<Void, Never>?
@@ -90,6 +187,8 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
     private var networkAvailable = true
     private var currentSessionID: UUID?
     @ObservationIgnored private var sessionEventContinuations: [UUID: AsyncStream<HAWebSocketSessionEvent>.Continuation] = [:]
+
+    var activeSessionID: UUID? { currentSessionID }
 
     init(
         transportFactory: @escaping @Sendable () -> any WebSocketTransport = { URLSessionWebSocketTransport() },
@@ -110,25 +209,32 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
     }
 
     func connect(configuration: HAConnectionConfiguration, token: String) async {
+        let signpost = DBoardPerformance.begin("HAConnect")
+        defer { DBoardPerformance.end("HAConnect", signpost) }
         guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             state = .authenticationRefused("Le token est vide.")
             return
         }
         let replacesCurrentAttempt = self.configuration != nil
             && (self.configuration != configuration || self.token != token)
+        // Reserve the latest request before suspension, so a third request can
+        // supersede a replacement which is still waiting for the old handshake.
+        self.configuration = configuration
+        self.token = token
         if replacesCurrentAttempt {
             generation += 1
+            let replacementGeneration = generation
             reconnectTask?.cancel()
             reconnectTask = nil
             await closeCurrentTransport()
-            while connectionInProgress { await Task.yield() }
+            if connectionInProgress { await withCheckedContinuation { connectionWaiters.append($0) } }
+            guard replacementGeneration == generation else { return }
+            guard !Task.isCancelled else { state = .disconnected; return }
         }
-        self.configuration = configuration
-        self.token = token
         voluntarilyDisconnected = false
         isSuspended = false
         startPathMonitoringIfNeeded()
-        guard state != .connected, !connectionInProgress, reconnectTask == nil else { return }
+        guard (replacesCurrentAttempt || state != .connected), !connectionInProgress, reconnectTask == nil else { return }
         guard networkAvailable else { state = .offline; return }
         let currentGeneration = generation
         let outcome = await tryEndpoints(generation: currentGeneration)
@@ -139,8 +245,10 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         voluntarilyDisconnected = true
         isSuspended = false
         generation += 1
+        let closingGeneration = generation
         cancelManagedTasks()
         await closeCurrentTransport()
+        guard closingGeneration == generation else { return }
         reconnectAttempt = 0
         state = configuration == nil ? .notConfigured : .disconnected
     }
@@ -149,8 +257,10 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         guard !voluntarilyDisconnected else { return }
         isSuspended = true
         generation += 1
+        let closingGeneration = generation
         cancelManagedTasks(keepingPathMonitor: true)
         await closeCurrentTransport()
+        guard closingGeneration == generation else { return }
         state = .disconnected
     }
 
@@ -165,7 +275,7 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         configuration = nil
         token = nil
         await disconnect()
-        state = .notConfigured
+        if configuration == nil { state = .notConfigured }
     }
 
     func sessionEvents() -> AsyncStream<HAWebSocketSessionEvent> {
@@ -196,54 +306,155 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         try await performCommand(type: type, payload: payload, timeout: timeout, eventHandler: eventHandler)
     }
 
+    func subscribeFiltered(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        eventHandler: @escaping WebSocketMessageRouter.EventHandler
+    ) async throws -> HACommandResponse {
+        try await performCommand(type: type, payload: payload, timeout: timeout,
+                                 eventFilter: filter, eventHandler: eventHandler)
+    }
+
+    func sendFilteredCommand(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter
+    ) async throws -> HACommandResponse {
+        try await performCommand(type: type, payload: payload, timeout: timeout,
+                                 resultFilter: filter, eventHandler: nil)
+    }
+
+    func subscribePrepared(type: String, payload: [String: JSONValue], timeout: Duration,
+                           preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else { throw HARouterError.noSession }
+        return try await messageRouter.requestPrepared(type: type, payload: payload, transport: transport,
+            session: session, timeout: timeout, subscription: true, preparation: preparation)
+    }
+    func sendPreparedCommand(type: String, payload: [String: JSONValue], timeout: Duration,
+                             preparation: @escaping WebSocketMessageRouter.ValuePreparation) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else { throw HARouterError.noSession }
+        return try await messageRouter.requestPrepared(type: type, payload: payload, transport: transport,
+            session: session, timeout: timeout, subscription: false, preparation: preparation)
+    }
+
+    func subscribePreparedEntities(
+        type: String, payload: [String: JSONValue], timeout: Duration,
+        filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.EventPreparation,
+        eventHandler: @escaping WebSocketMessageRouter.EntityEventHandler
+    ) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else { throw HARouterError.noSession }
+        return try await messageRouter.requestEntityEvents(type: type, payload: payload, transport: transport,
+            session: session, timeout: timeout, filter: filter, preparation: preparation, eventHandler: eventHandler)
+    }
+
+    func sendPreparedEntitySnapshot(
+        payload: [String: JSONValue], timeout: Duration, filter: @escaping WebSocketMessageRouter.ValueFilter,
+        preparation: @escaping WebSocketMessageRouter.SnapshotPreparation,
+        onSnapshot: @escaping WebSocketMessageRouter.SnapshotHandler
+    ) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else { throw HARouterError.noSession }
+        return try await messageRouter.requestEntitySnapshot(payload: payload, transport: transport, session: session,
+            timeout: timeout, filter: filter, preparation: preparation, onSnapshot: onSnapshot)
+    }
+
+    func unsubscribe(subscriptionID: Int, timeout: Duration = .seconds(10)) async throws {
+        guard let session = currentSessionID else { throw HARouterError.noSession }
+        do {
+            _ = try await sendCommand(
+                type: "unsubscribe_events",
+                payload: ["subscription": .number(Double(subscriptionID))],
+                timeout: timeout
+            )
+            await messageRouter.removeSubscription(id: subscriptionID, session: session)
+        } catch {
+            await messageRouter.removeSubscription(id: subscriptionID, session: session)
+            throw error
+        }
+    }
+
     private func performCommand(
         type: String,
         payload: [String: JSONValue],
         timeout: Duration,
+        eventFilter: WebSocketMessageRouter.ValueFilter? = nil,
+        resultFilter: WebSocketMessageRouter.ValueFilter? = nil,
         eventHandler: WebSocketMessageRouter.EventHandler?
     ) async throws -> HACommandResponse {
         guard state == .connected, let transport = activeTransport, let session = currentSessionID else {
             throw HARouterError.noSession
         }
-        return try await messageRouter.request(
+        return try await messageRouter.requestFiltered(
             type: type, payload: payload, transport: transport,
-            session: session, timeout: timeout, eventHandler: eventHandler
+            session: session, timeout: timeout, eventFilter: eventFilter,
+            resultFilter: resultFilter, eventHandler: eventHandler
         )
     }
 
     private func tryEndpoints(generation expectedGeneration: Int) async -> ConnectionOutcome {
         guard !connectionInProgress, let configuration, let token else { return .temporaryFailure }
         connectionInProgress = true
-        defer { connectionInProgress = false }
+        defer {
+            connectionInProgress = false
+            let waiters = connectionWaiters
+            connectionWaiters.removeAll(keepingCapacity: true)
+            for waiter in waiters { waiter.resume() }
+        }
 
         for endpoint in resolver.endpoints(for: configuration) {
             guard expectedGeneration == generation, !voluntarilyDisconnected, networkAvailable else {
                 return .cancelled
             }
             await closeCurrentTransport()
+            guard expectedGeneration == generation, !voluntarilyDisconnected, networkAvailable, !Task.isCancelled else { return .cancelled }
             let transport = transportFactory()
+            let attempt = UUID()
+            activeAttemptID = attempt
             activeTransport = transport
             state = .connecting
             do {
-                let first = try await withTimeout(connectionTimeout) {
-                    try await transport.connect(to: endpoint.webSocketURL)
-                    return try await transport.receive()
+                let connectionTimeout = connectionTimeout
+                let connecting = Task {
+                    try await withTimeout(connectionTimeout) {
+                        try Task.checkCancellation()
+                        try await transport.connect(to: endpoint.webSocketURL)
+                        try Task.checkCancellation()
+                        return try await transport.receive()
+                    }
                 }
+                handshakeTask = connecting
+                let first = try await awaitHandshake(connecting, transport: transport)
+                guard activeAttemptID == attempt, expectedGeneration == generation else { return .cancelled }
+                handshakeTask = nil
                 guard try Self.messageType(first) == "auth_required" else {
                     throw HAClientError.unexpectedMessage
                 }
+                let authSignpost = DBoardPerformance.begin("HAAuthentication")
+                defer { DBoardPerformance.end("HAAuthentication", authSignpost) }
                 state = .authenticating
                 let payload = try JSONEncoder().encode(AuthenticationMessage(accessToken: token))
-                let response = try await withTimeout(authenticationTimeout) {
-                    try await transport.send(text: String(decoding: payload, as: UTF8.self))
-                    return try await transport.receive()
+                let authenticationTimeout = authenticationTimeout
+                let authenticating = Task {
+                    try await withTimeout(authenticationTimeout) {
+                        try Task.checkCancellation()
+                        try await transport.send(text: String(decoding: payload, as: UTF8.self))
+                        try Task.checkCancellation()
+                        return try await transport.receive()
+                    }
                 }
+                handshakeTask = authenticating
+                let response = try await awaitHandshake(authenticating, transport: transport)
+                guard activeAttemptID == attempt, expectedGeneration == generation else { return .cancelled }
+                handshakeTask = nil
                 let envelope = try JSONDecoder().decode(AuthenticationResponse.self, from: Data(response.utf8))
                 switch envelope.type {
                 case "auth_ok":
                     let session = UUID()
                     currentSessionID = session
                     await messageRouter.beginSession(session)
+                    guard activeAttemptID == attempt, expectedGeneration == generation, !Task.isCancelled else {
+                        await closeCurrentTransport(expectedAttempt: attempt)
+                        return .cancelled
+                    }
                     activeEndpoint = endpoint.kind
                     state = .connected
                     beginSocketMonitoring(transport: transport, session: session, generation: expectedGeneration)
@@ -251,16 +462,16 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
                     beginStabilization(generation: expectedGeneration)
                     return .connected
                 case "auth_invalid":
-                    await closeCurrentTransport()
+                    await closeCurrentTransport(expectedAttempt: attempt)
                     return .authenticationRefused(envelope.message ?? "Token refusé par Home Assistant.")
                 default:
                     throw HAClientError.unexpectedMessage
                 }
             } catch is CancellationError {
-                await closeCurrentTransport()
+                await closeCurrentTransport(expectedAttempt: attempt)
                 return .cancelled
             } catch {
-                await closeCurrentTransport()
+                await closeCurrentTransport(expectedAttempt: attempt)
                 continue
             }
         }
@@ -270,8 +481,10 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
     private func handle(outcome: ConnectionOutcome, generation expectedGeneration: Int) {
         guard expectedGeneration == generation else { return }
         switch outcome {
-        case .connected, .cancelled:
+        case .connected:
             break
+        case .cancelled:
+            if Task.isCancelled { state = .disconnected }
         case let .authenticationRefused(message):
             state = .authenticationRefused(message)
         case .temporaryFailure:
@@ -320,6 +533,7 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
                 guard !Task.isCancelled, let self, expectedGeneration == self.generation,
                       !self.voluntarilyDisconnected else { return }
                 await self.closeCurrentTransport()
+                guard expectedGeneration == self.generation, !self.voluntarilyDisconnected else { return }
                 self.state = self.networkAvailable ? .reconnecting(self.reconnectAttempt + 1) : .offline
                 self.scheduleReconnect()
             }
@@ -355,7 +569,9 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
             reconnectTask?.cancel()
             reconnectTask = nil
             stabilizationTask?.cancel()
+            let closingGeneration = generation
             await closeCurrentTransport()
+            guard closingGeneration == generation else { return }
             if !voluntarilyDisconnected { state = .offline }
         case .available:
             let wasUnavailable = !networkAvailable
@@ -366,17 +582,57 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         }
     }
 
-    private func closeCurrentTransport() async {
+    private func awaitHandshake(_ phase: Task<String, Error>, transport: any WebSocketTransport) async throws -> String {
+        try await withTaskCancellationHandler {
+            do {
+                let value = try await phase.value
+                try Task.checkCancellation()
+                return value
+            } catch {
+                // Explicit socket interruption can surface as URLError.cancelled;
+                // preserve the caller's cancellation instead of scheduling a retry.
+                try Task.checkCancellation()
+                throw error
+            }
+        } onCancel: {
+            phase.cancel()
+            // One cancellation bridge for the active phase, never one task per event.
+            // Also unblock transports whose receive() ignores Swift task cancellation.
+            Task { await transport.disconnect() }
+        }
+    }
+
+    private func closeCurrentTransport(expectedAttempt: UUID? = nil) async {
+        if let expectedAttempt, expectedAttempt != activeAttemptID { return }
+        if let closingTransportTask { await closingTransportTask.value; return }
+        guard activeTransport != nil || handshakeTask != nil || currentSessionID != nil else { return }
         socketMonitorTask?.cancel()
         socketMonitorTask = nil
-        if let session = currentSessionID {
-            currentSessionID = nil
-            await messageRouter.endSession(session)
-            yieldSessionEvent(.disconnected(session))
-        }
-        if let activeTransport { await activeTransport.disconnect() }
+        let handshake = handshakeTask
+        let transport = activeTransport
+        let session = currentSessionID
+        handshakeTask = nil
         activeTransport = nil
+        activeAttemptID = nil
+        currentSessionID = nil
         activeEndpoint = nil
+        // Detach ownership before suspension. Every replacement joins this same
+        // bounded shutdown, including a connect() which has not actually opened yet.
+        handshake?.cancel()
+        let closing = Task {
+            // Some receive implementations finish only when their socket closes.
+            // Interrupt first, then drain and close again to cover a late open.
+            if handshake != nil, let transport { await transport.disconnect() }
+            _ = try? await handshake?.value
+            if let session {
+                await messageRouter.endSession(session)
+                yieldSessionEvent(.disconnected(session))
+            }
+            if let transport { await transport.disconnect() }
+        }
+        closingTransportTask = closing
+        await closing.value
+        closingTransportTask = nil
     }
 
     private func yieldSessionEvent(_ event: HAWebSocketSessionEvent) {

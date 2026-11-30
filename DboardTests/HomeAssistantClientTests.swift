@@ -126,6 +126,139 @@ struct HomeAssistantClientTests {
         await client.disconnect()
     }
 
+    @Test func replacingAnAlreadyAuthenticatedEndpointConnectsToTheNewEndpoint() async throws {
+        let factory = TestTransportFactory([.success, .success])
+        let client = makeClient(factory)
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let remote = try HAConnectionConfiguration(localAddress: nil, remoteAddress: "https://ha.example.com")
+        await client.connect(configuration: local, token: "test-token")
+        let session = client.activeSessionID
+        await client.connect(configuration: remote, token: "test-token")
+        #expect(client.state == .connected)
+        #expect(client.activeEndpoint == .remote)
+        #expect(client.activeSessionID != session)
+        #expect(factory.metrics.createdCount == 2)
+        #expect(factory.metrics.maximumActiveCount == 1)
+        await client.disconnect()
+    }
+
+    @Test func replacementDrainsAConnectThatOpensAfterCancellation() async throws {
+        let factory = DeferredOpeningFactory()
+        let client = HomeAssistantClientModel(transportFactory: { factory.make() }, pathMonitor: SilentNetworkMonitor(),
+            reconnectPolicy: .init(initialDelay: .seconds(1), maximumDelay: .seconds(1), jitterFraction: 0),
+            connectionTimeout: .seconds(2), authenticationTimeout: .seconds(2), stabilizationDelay: .zero)
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let remote = try HAConnectionConfiguration(localAddress: nil, remoteAddress: "https://ha.example.com")
+        let first = Task { await client.connect(configuration: local, token: "test-token") }
+        defer { factory.gate.release() }
+        await waitUntil { factory.gate.isWaiting }
+        #expect(factory.gate.isWaiting)
+        let replacement = Task { await client.connect(configuration: remote, token: "test-token") }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(factory.metrics.createdCount == 1) // No replacement socket until shutdown has drained.
+        factory.gate.release()
+        await first.value; await replacement.value
+        #expect(client.state == .connected)
+        #expect(client.activeEndpoint == .remote)
+        #expect(factory.metrics.maximumActiveCount == 1)
+        await client.disconnect()
+    }
+
+    @Test func newestEndpointWinsWhileTwoReplacementsWaitForTheOldHandshake() async throws {
+        let factory = DeferredOpeningFactory()
+        let client = HomeAssistantClientModel(transportFactory: { factory.make() }, pathMonitor: SilentNetworkMonitor(),
+            connectionTimeout: .seconds(2), authenticationTimeout: .seconds(2))
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let remote = try HAConnectionConfiguration(localAddress: nil, remoteAddress: "https://ha.example.com")
+        let first = Task { await client.connect(configuration: local, token: "test-token") }
+        defer { factory.gate.release() }
+        await waitUntil { factory.gate.isWaiting }
+        let middle = Task { await client.connect(configuration: remote, token: "test-token") }
+        for _ in 0..<50 { await Task.yield() }
+        let latest = Task { await client.connect(configuration: local, token: "test-token") }
+        for _ in 0..<50 { await Task.yield() }
+        factory.gate.release()
+        await first.value; await middle.value; await latest.value
+        #expect(client.state == .connected)
+        #expect(client.activeEndpoint == .local)
+        #expect(factory.metrics.createdCount == 2)
+        #expect(factory.metrics.maximumActiveCount == 1)
+        await client.disconnect()
+    }
+
+    @Test func replacementInterruptsAReceiveWhichOnlyCompletesOnDisconnect() async throws {
+        let factory = DisconnectDrivenFactory()
+        let client = HomeAssistantClientModel(transportFactory: { factory.make() }, pathMonitor: SilentNetworkMonitor(),
+            connectionTimeout: .seconds(2), authenticationTimeout: .seconds(2))
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let remote = try HAConnectionConfiguration(localAddress: nil, remoteAddress: "https://ha.example.com")
+        let watchdogFired = Mutex(false)
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            watchdogFired.withLock { $0 = true }
+            await factory.blocked.disconnect()
+        }
+        defer { watchdog.cancel() }
+        let first = Task { await client.connect(configuration: local, token: "test-token") }
+        await waitUntil { factory.flag.waiting }
+        #expect(factory.flag.waiting)
+        await client.connect(configuration: remote, token: "test-token")
+        await first.value
+        #expect(!watchdogFired.withLock { $0 })
+        #expect(client.state == .connected)
+        #expect(client.activeEndpoint == .remote)
+        #expect(factory.metrics.maximumActiveCount == 1)
+        await client.disconnect()
+    }
+
+    @Test func cancellingTheConnectTaskInterruptsItsOwnedReceive() async throws {
+        let factory = DisconnectDrivenFactory()
+        let client = HomeAssistantClientModel(transportFactory: { factory.make() }, pathMonitor: SilentNetworkMonitor(),
+            connectionTimeout: .seconds(2), authenticationTimeout: .seconds(2))
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let watchdogFired = DisconnectReceiveFlag()
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            watchdogFired.started()
+            await factory.blocked.disconnect()
+        }
+        defer { watchdog.cancel() }
+        let connection = Task { await client.connect(configuration: local, token: "test-token") }
+        await waitUntil { factory.flag.waiting }
+        connection.cancel()
+        await connection.value
+        #expect(!watchdogFired.waiting)
+        #expect(client.state == .disconnected)
+        #expect(client.activeSessionID == nil)
+        #expect(factory.metrics.createdCount == 1)
+        await client.disconnect()
+    }
+
+    @Test func cancellingAReplacementDuringShutdownLeavesNoConnectingStateOrExtraSocket() async throws {
+        let factory = DeferredOpeningFactory()
+        let client = HomeAssistantClientModel(transportFactory: { factory.make() }, pathMonitor: SilentNetworkMonitor(),
+            connectionTimeout: .seconds(2), authenticationTimeout: .seconds(2))
+        let local = try HAConnectionConfiguration(localAddress: "http://homeassistant.local:8123", remoteAddress: nil)
+        let remote = try HAConnectionConfiguration(localAddress: nil, remoteAddress: "https://ha.example.com")
+        let first = Task { await client.connect(configuration: local, token: "test-token") }
+        defer { factory.gate.release() }
+        await waitUntil { factory.gate.isWaiting }
+        let replacement = Task { await client.connect(configuration: remote, token: "test-token") }
+        for _ in 0..<50 { await Task.yield() }
+        replacement.cancel()
+        factory.gate.release()
+        await first.value; await replacement.value
+        #expect(client.state == .disconnected)
+        #expect(client.activeSessionID == nil)
+        #expect(factory.metrics.createdCount == 1)
+        await client.disconnect()
+    }
+
+    @Test(arguments: 0..<16)
+    func endpointReplacementKeepsOneSocketUnderConcurrentScheduling(_ iteration: Int) async throws {
+        try await replacingEndpointCancelsPreviousAttempt()
+    }
+
     @Test func connectionTimeoutFallsBack() async throws {
         let factory = TestTransportFactory([.timeout, .success])
         let client = makeClient(factory, timeout: .milliseconds(20))
@@ -231,4 +364,104 @@ private actor ScriptedTransport: WebSocketTransport {
 private actor SilentNetworkMonitor: NetworkPathMonitoring {
     func updates() -> AsyncStream<NetworkPathStatus> { AsyncStream { _ in } }
     func cancel() {}
+}
+
+private final class DeferredOpeningGate: Sendable {
+    private struct State: Sendable {
+        var waiting = false
+        var released = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+    private let state = Mutex(State())
+    var isWaiting: Bool { state.withLock { $0.waiting } }
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let released = state.withLock {
+                $0.waiting = true
+                if $0.released { return true }
+                $0.continuation = continuation
+                return false
+            }
+            if released { continuation.resume() }
+        }
+    }
+    func release() {
+        let continuation = state.withLock {
+            $0.released = true
+            let result = $0.continuation; $0.continuation = nil; return result
+        }
+        continuation?.resume()
+    }
+}
+private final class DeferredOpeningFactory: Sendable {
+    let gate = DeferredOpeningGate()
+    let metrics = TransportMetrics()
+    private let index = Mutex(0)
+    func make() -> any WebSocketTransport {
+        let current = index.withLock { let result = $0; $0 += 1; return result }
+        metrics.recordCreation()
+        if current == 0 { return DeferredOpeningTransport(gate: gate, metrics: metrics) }
+        return ScriptedTransport(behavior: .success, metrics: metrics)
+    }
+}
+private actor DeferredOpeningTransport: WebSocketTransport {
+    let gate: DeferredOpeningGate
+    let metrics: TransportMetrics
+    var received = 0
+    var opened = false
+    init(gate: DeferredOpeningGate, metrics: TransportMetrics) { self.gate = gate; self.metrics = metrics }
+    func connect(to url: URL) async throws {
+        // Deliberately non-cooperative: expose the old disconnect-before-connect race.
+        await gate.wait()
+        opened = true; metrics.opened()
+    }
+    func send(text: String) async throws {}
+    func receive() async throws -> String {
+        defer { received += 1 }
+        if received == 0 { return #"{"type":"auth_required"}"# }
+        if received == 1 { return #"{"type":"auth_ok"}"# }
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+    func disconnect() async { if opened { opened = false; metrics.closed() } }
+}
+
+private final class DisconnectReceiveFlag: Sendable {
+    private let value = Mutex(false)
+    var waiting: Bool { value.withLock { $0 } }
+    func started() { value.withLock { $0 = true } }
+}
+private final class DisconnectDrivenFactory: Sendable {
+    let metrics: TransportMetrics
+    let flag: DisconnectReceiveFlag
+    let blocked: DisconnectDrivenTransport
+    private let index = Mutex(0)
+    init() {
+        let metrics = TransportMetrics(), flag = DisconnectReceiveFlag()
+        self.metrics = metrics; self.flag = flag
+        blocked = DisconnectDrivenTransport(metrics: metrics, flag: flag)
+    }
+    func make() -> any WebSocketTransport {
+        let current = index.withLock { let result = $0; $0 += 1; return result }
+        metrics.recordCreation()
+        if current == 0 { return blocked }
+        return ScriptedTransport(behavior: .success, metrics: metrics)
+    }
+}
+private actor DisconnectDrivenTransport: WebSocketTransport {
+    let metrics: TransportMetrics
+    let flag: DisconnectReceiveFlag
+    private var opened = false
+    private var receiveWaiter: CheckedContinuation<String, Error>?
+    init(metrics: TransportMetrics, flag: DisconnectReceiveFlag) { self.metrics = metrics; self.flag = flag }
+    func connect(to url: URL) async throws { opened = true; metrics.opened() }
+    func send(text: String) async throws {}
+    func receive() async throws -> String {
+        try await withCheckedThrowingContinuation { receiveWaiter = $0; flag.started() }
+    }
+    func disconnect() async {
+        if opened { opened = false; metrics.closed() }
+        let waiter = receiveWaiter; receiveWaiter = nil
+        waiter?.resume(throwing: URLError(.cancelled))
+    }
 }

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct EntityCatalogEntry: Identifiable, Equatable, Sendable {
+nonisolated struct EntityCatalogEntry: Identifiable, Equatable, Sendable {
     var id: String { entityID }
     let entityID: String
     var deviceID: String?
@@ -23,33 +23,52 @@ final class EntityCatalog {
     var entries: [EntityCatalogEntry] { Array(entriesByID.values) }
 
     func reconcile(registryEntries: [EntityCatalogEntry], entities: [HAEntity]) {
-        var entries = Dictionary(uniqueKeysWithValues: registryEntries.map { ($0.entityID, $0) })
-        for entity in entities where entries[entity.entityID] == nil {
-            entries[entity.entityID] = EntityCatalogEntry(
-                entityID: entity.entityID, deviceID: nil, areaID: nil,
-                name: entity.friendlyName, originalName: nil, category: nil,
-                hidden: nil, disabled: nil, platform: nil
-            )
+        // Compatibility entry point. Live snapshots use the prepared dictionary.
+        if let prepared = try? Self.prepareEntries(registryEntries: registryEntries,
+            entities: Dictionary(entities.map { ($0.entityID, $0) }, uniquingKeysWith: { _, last in last })) {
+            replace(prepared: prepared)
         }
-        entriesByID = entries
+    }
+
+    nonisolated static func prepareEntries(registryEntries: [EntityCatalogEntry], entities: [String: HAEntity]) throws -> [String: EntityCatalogEntry] {
+        var entries: [String: EntityCatalogEntry] = [:]
+        entries.reserveCapacity(max(registryEntries.count, entities.count))
+        for (index, entry) in registryEntries.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            entries[entry.entityID] = entry
+        }
+        for (index, entity) in entities.values.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            if entries[entity.entityID] == nil { entries[entity.entityID] = degradedEntry(for: entity) }
+        }
+        return entries
+    }
+
+    func replace(prepared: [String: EntityCatalogEntry]) {
+        guard entriesByID != prepared else { return }
+        entriesByID = prepared
         revision &+= 1
     }
 
     func applyStateDelta(_ delta: HAEntityDelta, currentEntities: [String: HAEntity]) {
+        var changed = false
         for entity in delta.added.values where entriesByID[entity.entityID] == nil {
             entriesByID[entity.entityID] = Self.degradedEntry(for: entity)
+            changed = true
         }
-        for entityID in delta.removed where entriesByID[entityID]?.platform == nil {
+        for entityID in delta.removed where entriesByID[entityID]?.platform == nil && entriesByID[entityID] != nil {
             entriesByID.removeValue(forKey: entityID)
+            changed = true
         }
         for entityID in delta.changed.keys {
             guard entriesByID[entityID] == nil, let entity = currentEntities[entityID] else { continue }
             entriesByID[entityID] = Self.degradedEntry(for: entity)
+            changed = true
         }
-        revision &+= 1
+        if changed { revision &+= 1 }
     }
 
-    private static func degradedEntry(for entity: HAEntity) -> EntityCatalogEntry {
+    nonisolated private static func degradedEntry(for entity: HAEntity) -> EntityCatalogEntry {
         EntityCatalogEntry(
             entityID: entity.entityID, deviceID: nil, areaID: nil,
             name: entity.friendlyName, originalName: nil, category: nil,
@@ -57,11 +76,12 @@ final class EntityCatalog {
         )
     }
 
-    static func decodeDisplayRegistry(_ value: JSONValue) throws -> [EntityCatalogEntry] {
+    nonisolated static func decodeDisplayRegistry(_ value: JSONValue) throws -> [EntityCatalogEntry] {
         guard let result = value.objectValue,
               let entities = result["entities"]?.arrayValue else { throw EntityCatalogError.invalidPayload }
         let categories = result["entity_categories"]?.objectValue ?? [:]
-        return entities.compactMap { value in
+        return try entities.enumerated().compactMap { index, value in
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
             guard let object = value.objectValue, let entityID = object["ei"]?.stringValue else { return nil }
             let categoryKey = object["ec"]?.intValue.map(String.init)
             return EntityCatalogEntry(

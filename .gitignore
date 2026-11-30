@@ -23,3 +23,6 @@ Package.resolved
 .env*
 *.p12
 *.mobileprovision
+
+# Rapports et fichiers temporaires de validation
+.qa-validation/

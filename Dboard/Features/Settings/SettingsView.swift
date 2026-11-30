@@ -1,49 +1,151 @@
 import SwiftUI
 
+nonisolated enum SettingsDestination: String, CaseIterable, Hashable, Sendable {
+    case connection
+    case entities
+    case home
+    case activity
+    case navigation
+    case appearance
+    case about
+}
+
+nonisolated enum SettingsMenu {
+    static let homeAssistant: [SettingsDestination] = [.connection, .entities]
+    static let application: [SettingsDestination] = [.home, .activity, .navigation, .appearance]
+    static let about: [SettingsDestination] = [.about]
+    static let allVisibleDestinations = homeAssistant + application + about
+}
+
 struct SettingsView: View {
     @Environment(AppContainer.self) private var container
-    @State private var showsHomeAssistantConfiguration = false
-
-    private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    }
 
     var body: some View {
-        List {
-            Section("Home Assistant") {
-                Button {
-                    showsHomeAssistantConfiguration = true
-                } label: {
-                    LabeledContent("Connexion") {
-                        Text(container.homeAssistantClient.state.shortDescription)
-                            .foregroundStyle(.secondary)
-                    }
+        DboardSheetContainer(title: "Paramètres") {
+            List {
+                Section("Home Assistant") {
+                    SettingsNavigationRow(
+                        destination: .connection,
+                        icon: .system("antenna.radiowaves.left.and.right"),
+                        title: "Connexion",
+                        detail: container.homeAssistantClient.state == .connected ? "Connecté" : "Déconnecté",
+                        detailColor: container.homeAssistantClient.state == .connected ? .green : .red
+                    )
+                    SettingsNavigationRow(
+                        destination: .entities,
+                        icon: .system("square.stack.3d.up"),
+                        title: "Entités",
+                        detail: container.catalogAccess.lastKnownCount == 0
+                            ? "Aucune"
+                            : container.catalogAccess.lastKnownCount.formatted()
+                    )
                 }
 
-                NavigationLink("Catalogue des entités") {
-                    EntityCatalogView()
+                Section("Application") {
+                    SettingsNavigationRow(
+                        destination: .home,
+                        icon: .system("house.fill"),
+                        title: "Accueil",
+                        detail: "Sources et modules"
+                    )
+                    SettingsNavigationRow(
+                        destination: .activity,
+                        icon: .system("bell.badge.fill"),
+                        title: "Notifications",
+                        detail: "Autorisations, badges et activité"
+                    )
+                    SettingsNavigationRow(
+                        destination: .navigation,
+                        icon: .system("rectangle.3.group"),
+                        title: "Navigation",
+                        detail: "\(container.pageStore.visiblePages.count) pages visibles"
+                    )
+                    SettingsNavigationRow(
+                        destination: .appearance,
+                        icon: .system("circle.lefthalf.filled"),
+                        title: "Apparence",
+                        detail: container.themeManager.theme.title
+                    )
+                }
+
+                Section("À propos") {
+                    SettingsNavigationRow(
+                        destination: .about,
+                        icon: .system("info.circle"),
+                        title: "À propos de Dboard",
+                        detail: AppVersion.current.shortDescription
+                    )
                 }
             }
-
-            Section("Application") {
-                LabeledContent("Version", value: version)
+            .navigationDestination(for: SettingsDestination.self) { destination in
+                switch destination {
+                case .connection: HomeAssistantSettingsView()
+                case .entities: EntityCatalogView()
+                case .navigation: NavigationSettingsView()
+                case .appearance: AppearanceSettingsView()
+                case .home: HomeOverviewSettingsView()
+                case .activity: NotificationsSettingsView()
+                case .about: AboutView()
+                }
             }
-
-            Section {
-                Text("Configuration à venir")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("Paramètres")
-        .sheet(isPresented: $showsHomeAssistantConfiguration) {
-            HomeAssistantSettingsView()
         }
     }
 }
 
-#Preview {
-    NavigationStack {
-        SettingsView()
+private struct SettingsNavigationRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let destination: SettingsDestination
+    let icon: DboardIcon
+    let title: String
+    let detail: String?
+    var detailColor: Color = .secondary
+
+    var body: some View {
+        NavigationLink(value: destination) {
+            if dynamicTypeSize.isAccessibilitySize && destination != .connection {
+                HStack(alignment: .top, spacing: 12) {
+                    rowIcon.padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title)
+                        if let detail {
+                            Text(detail)
+                                .font(.subheadline)
+                                .foregroundStyle(detailColor)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    rowIcon
+                    Text(title)
+                    Spacer(minLength: 8)
+                    if let detail {
+                        Text(detail)
+                            .foregroundStyle(detailColor)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
     }
-    .environment(AppContainer())
+
+    private var rowIcon: some View {
+        DboardIconView(
+            icon: icon,
+            size: .regular,
+            semanticColor: .neutral,
+            state: .active,
+            accessibilityLabel: title
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+#Preview("Clair") {
+    SettingsView().environment(AppContainer()).preferredColorScheme(.light)
+}
+
+#Preview("Sombre") {
+    SettingsView().environment(AppContainer()).preferredColorScheme(.dark)
 }

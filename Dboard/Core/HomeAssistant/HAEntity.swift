@@ -1,6 +1,6 @@
 import Foundation
 
-enum HAEntityAvailability: Equatable, Sendable {
+nonisolated enum HAEntityAvailability: Equatable, Sendable {
     case available, unknown, unavailable
 }
 
@@ -19,10 +19,10 @@ struct HAEntity: Identifiable, Equatable, Sendable {
     var lastUpdated: Date?
     var context: HAContext?
 
-    var domain: String { entityID.split(separator: ".", maxSplits: 1).first.map(String.init) ?? entityID }
-    var friendlyName: String? { attributes["friendly_name"]?.stringValue }
-    var unitOfMeasurement: String? { attributes["unit_of_measurement"]?.stringValue }
-    var availability: HAEntityAvailability {
+    nonisolated var domain: String { entityID.split(separator: ".", maxSplits: 1).first.map(String.init) ?? entityID }
+    nonisolated var friendlyName: String? { attributes["friendly_name"]?.stringValue }
+    nonisolated var unitOfMeasurement: String? { attributes["unit_of_measurement"]?.stringValue }
+    nonisolated var availability: HAEntityAvailability {
         switch state { case "unknown": .unknown; case "unavailable": .unavailable; default: .available }
     }
 }

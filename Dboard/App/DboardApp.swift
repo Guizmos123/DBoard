@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct DboardApp: App {
+    @UIApplicationDelegateAdaptor(CameraOrientationAppDelegate.self) private var orientationDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var container = AppContainer()
     @State private var router = AppRouter()
@@ -11,14 +12,17 @@ struct DboardApp: App {
             HomeView()
                 .environment(container)
                 .environment(router)
+                .environment(\.dboardCardShadowStyle, container.themeManager.cardShadowStyle)
+                .preferredColorScheme(container.themeManager.theme.colorScheme)
                 .task {
-                    await container.connectIfConfigured()
+                    guard scenePhase != .background else { return }
+                    await container.applicationDidEnterForeground()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     Task {
                         switch phase {
                         case .active:
-                            await container.connectIfConfigured()
+                            await container.applicationDidEnterForeground()
                         case .background:
                             await container.applicationDidEnterBackground()
                         default:

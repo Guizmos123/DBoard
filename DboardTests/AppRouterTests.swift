@@ -3,11 +3,15 @@ import Testing
 
 @MainActor
 struct AppRouterTests {
-    @Test func settingsNavigationIsAddedToPath() {
+    @Test func settingsArePresentedWithoutChangingTheMainPath() {
         let router = AppRouter()
 
         router.showSettings()
 
-        #expect(router.path == [.settings])
+        #expect(router.isPresentingSettings)
+        #expect(router.selectedPageID == DashboardPageKind.home.stableID!)
+
+        router.dismissSettings()
+        #expect(!router.isPresentingSettings)
     }
 }
