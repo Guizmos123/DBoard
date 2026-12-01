@@ -8,12 +8,14 @@ struct LightsOverviewView: View {
         List {
             section("Lampes") {
                 ForEach(LightDefinition.ribbons) { definition in
-                    HorizontalLightCard(
-                        definition: definition
-                    )
+                    lightRow {
+                        HorizontalLightCard(definition: definition)
+                    }
                 }
                 grid(LightDefinition.lamps, columns: 3, ambience: .lamps)
-                HorizontalLightCard(definition: LightDefinition.sofa)
+                lightRow {
+                    HorizontalLightCard(definition: LightDefinition.sofa)
+                }
             }
             section("Lumières") {
                 grid(LightDefinition.interior, columns: 3, ambience: .interior)
@@ -33,12 +35,7 @@ struct LightsOverviewView: View {
         _ title: String, @ViewBuilder content: () -> Content
     ) -> some View {
         Section {
-            VStack(alignment: .leading, spacing: 12) {
-                content()
-            }
-            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+            content()
         } header: {
             Text(title)
                 .font(.subheadline.weight(.medium))
@@ -47,15 +44,28 @@ struct LightsOverviewView: View {
         }
     }
 
+    private func lightRow<Content: View>(
+        bottomSpacing: CGFloat = 12, @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: bottomSpacing, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
     private func grid(
         _ definitions: [LightDefinition], columns: Int, ambience: LightAmbience
     ) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            ForEach(definitions) { definition in
-                CompactLightCard(
-                    definition: definition,
-                    ambience: ambience
-                )
+        ForEach(Array(stride(from: 0, to: definitions.count, by: columns)), id: \.self) { start in
+            lightRow(bottomSpacing: start + columns < definitions.count ? 8 : 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(definitions[start..<min(start + columns, definitions.count)]) { definition in
+                        CompactLightCard(
+                            definition: definition,
+                            ambience: ambience
+                        )
+                    }
+                }
             }
         }
     }
@@ -158,17 +168,10 @@ private struct LightSurface<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        content
-            .padding(contentPadding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(
-                state == .on
-                    ? .regular.tint(ambience.color(for: colorScheme).opacity(0.35))
-                    : .regular,
-                in: .rect(cornerRadius: LayoutTokens.cardRadius)
-            )
-            .opacity(state == .unavailable ? 0.62 : 1)
-            .accessibilityElement(children: .contain)
+        PowerCardSurface(isOn: state == .on, isUnavailable: state == .unavailable,
+            tint: ambience.color(for: colorScheme), contentPadding: contentPadding) {
+            content
+        }
     }
 }
 

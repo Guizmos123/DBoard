@@ -32,6 +32,7 @@ nonisolated enum DBoardPerformance {
         case .other: 5
         case .vehicle: 6
         case .custom: 7
+        case .outlets: 8
         case nil: -1
         }
     }

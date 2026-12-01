@@ -177,6 +177,8 @@ private struct DashboardPageView: View {
                     VehiclePageBody(page: page)
                 } else if page.kind == .lights {
                     LightsPageBody(page: page)
+                } else if page.kind == .outlets {
+                    OutletsPageBody(page: page)
                 } else if page.kind == .security {
                     SecurityPageBody(page: page)
                 } else {
@@ -219,6 +221,8 @@ struct MorePagesView: View {
                         VehiclePageBody(page: page)
                     } else if page.kind == .lights {
                         LightsPageBody(page: page)
+                    } else if page.kind == .outlets {
+                        OutletsPageBody(page: page)
                     } else if page.kind == .security {
                         SecurityPageBody(page: page)
                     } else {
@@ -273,6 +277,17 @@ private struct LightsPageBody: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+private struct OutletsPageBody: View {
+    let page: DashboardPage
+
+    var body: some View {
+        AppBackground { OutletsOverviewView() }
+            .navigationTitle(page.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
     }
 }
 

@@ -5,7 +5,8 @@ struct NavigationSettingsView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
     @State private var displayedError: String?
-    @State private var showsMorePages = false
+    @State private var displayedIDs: [String] = []
+    @State private var hasUnsavedOrder = false
 
     var body: some View {
         List {
@@ -19,40 +20,36 @@ struct NavigationSettingsView: View {
             }
 
             Section {
-                ForEach(container.pageStore.orderedPages) { page in
-                    pageRow(page)
-                        .moveDisabled(page.isHome)
+                ForEach(displayedIDs, id: \.self) { id in
+                    if let page = container.pageStore.pages.first(where: { $0.id == id }) {
+                        pageRow(page)
+                            .moveDisabled(page.isHome)
+                    }
                 }
                 .onMove(perform: movePages)
             } header: {
                 Text("Pages")
             } footer: {
-                Text("Accueil reste toujours directement accessible. Les pages masquées de la barre et les onglets supplémentaires restent accessibles dans Plus. Si Autres est masqué, cet accès est disponible ici.")
-            }
-
-            if !container.pageStore.navigationLayout.showsMoreTab,
-               !container.pageStore.navigationLayout.overflowPages.isEmpty {
-                Section {
-                    Button("Plus — toutes les autres pages", systemImage: "ellipsis") {
-                        router.morePath = []
-                        showsMorePages = true
-                    }
-                }
+                Text("Jusqu’à cinq pages apparaissent directement. Au-delà, les quatre premières et l’accès Plus sont affichés ; les autres pages visibles restent accessibles dans Plus.")
             }
 
             Section {
                 Button("Rétablir l’ordre initial", systemImage: "arrow.counterclockwise") {
-                    perform { try container.pageStore.restoreDefaultOrder() }
+                    if perform({ try container.pageStore.restoreDefaultOrder() }) {
+                        hasUnsavedOrder = false
+                        displayedIDs = storedIDs
+                    }
                 }
             }
+        }
+        .onAppear { if !hasUnsavedOrder { displayedIDs = storedIDs } }
+        .onChange(of: storedIDs) { _, ids in
+            if !hasUnsavedOrder, displayedIDs != ids { displayedIDs = ids }
         }
         .navigationTitle("Navigation")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
-        }
-        .sheet(isPresented: $showsMorePages, onDismiss: { router.morePath = [] }) {
-            MorePagesView(isPresentedAsSheet: true)
         }
         .alert("Impossible d’enregistrer", isPresented: errorBinding) {
             Button("OK", role: .cancel) {}
@@ -76,7 +73,7 @@ struct NavigationSettingsView: View {
             }
 
             Spacer(minLength: 8)
-            Toggle("Afficher \(page.title) dans la barre", isOn: visibilityBinding(for: page))
+            Toggle("Afficher \(page.title) dans la navigation", isOn: visibilityBinding(for: page))
                 .labelsHidden()
                 .disabled(page.isHome)
         }
@@ -91,17 +88,33 @@ struct NavigationSettingsView: View {
         )
     }
 
+    private var storedIDs: [String] { container.pageStore.orderedPages.map(\.id) }
+
     private func movePages(from source: IndexSet, to destination: Int) {
-        perform { try container.pageStore.move(fromOffsets: source, toOffset: destination) }
+        guard source.allSatisfy(displayedIDs.indices.contains), !source.contains(0),
+              (0...displayedIDs.count).contains(destination) else { return }
+        var proposed = displayedIDs
+        proposed.move(fromOffsets: source, toOffset: max(1, destination))
+        displayedIDs = proposed
+        hasUnsavedOrder = true
+        if perform({ try container.pageStore.setOrder(proposed) }) {
+            hasUnsavedOrder = false
+        } else {
+            displayedError = (displayedError ?? "Erreur inconnue")
+                + " L’ordre affiché n’a pas été confirmé comme sauvegardé."
+        }
     }
 
-    private func perform(_ action: () throws -> Void) {
+    @discardableResult
+    private func perform(_ action: () throws -> Void) -> Bool {
         let previousLayout = container.pageStore.navigationLayout
         do {
             try action()
             router.reconcile(with: container.pageStore.navigationLayout, previousLayout: previousLayout)
+            return true
         } catch {
             displayedError = error.localizedDescription
+            return false
         }
     }
 

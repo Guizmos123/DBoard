@@ -3,6 +3,8 @@ import SwiftUI
 nonisolated enum SettingsDestination: String, CaseIterable, Hashable, Sendable {
     case connection
     case entities
+    case integrations
+    case zigbee
     case home
     case activity
     case navigation
@@ -11,7 +13,7 @@ nonisolated enum SettingsDestination: String, CaseIterable, Hashable, Sendable {
 }
 
 nonisolated enum SettingsMenu {
-    static let homeAssistant: [SettingsDestination] = [.connection, .entities]
+    static let homeAssistant: [SettingsDestination] = [.connection, .entities, .integrations, .zigbee]
     static let application: [SettingsDestination] = [.home, .activity, .navigation, .appearance]
     static let about: [SettingsDestination] = [.about]
     static let allVisibleDestinations = homeAssistant + application + about
@@ -19,6 +21,7 @@ nonisolated enum SettingsMenu {
 
 struct SettingsView: View {
     @Environment(AppContainer.self) private var container
+    @State private var catalogOwner = UUID()
 
     var body: some View {
         DboardSheetContainer(title: "Paramètres") {
@@ -31,13 +34,18 @@ struct SettingsView: View {
                         detail: container.homeAssistantClient.state == .connected ? "Connecté" : "Déconnecté",
                         detailColor: container.homeAssistantClient.state == .connected ? .green : .red
                     )
+                    SettingsEntitiesNavigationRow()
                     SettingsNavigationRow(
-                        destination: .entities,
-                        icon: .system("square.stack.3d.up"),
-                        title: "Entités",
-                        detail: container.catalogAccess.lastKnownCount == 0
-                            ? "Aucune"
-                            : container.catalogAccess.lastKnownCount.formatted()
+                        destination: .integrations,
+                        icon: .system("puzzlepiece.extension"),
+                        title: "Intégrations",
+                        detail: nil
+                    )
+                    SettingsNavigationRow(
+                        destination: .zigbee,
+                        icon: .system("antenna.radiowaves.left.and.right"),
+                        title: "Zigbee (ZHA)",
+                        detail: nil
                     )
                 }
 
@@ -81,6 +89,8 @@ struct SettingsView: View {
                 switch destination {
                 case .connection: HomeAssistantSettingsView()
                 case .entities: EntityCatalogView()
+                case .integrations: IntegrationsSettingsView()
+                case .zigbee: ZHAPairingView()
                 case .navigation: NavigationSettingsView()
                 case .appearance: AppearanceSettingsView()
                 case .home: HomeOverviewSettingsView()
@@ -89,6 +99,25 @@ struct SettingsView: View {
                 }
             }
         }
+        .onAppear { container.catalogAccess.acquire(catalogOwner) }
+        .onDisappear { container.catalogAccess.release(catalogOwner) }
+    }
+}
+
+/// Uses the same shared catalogue as the Entités destination.
+private struct SettingsEntitiesNavigationRow: View {
+    @Environment(AppContainer.self) private var container
+
+    var body: some View {
+        SettingsNavigationRow(destination: .entities, icon: .system("square.stack.3d.up"),
+            title: "Entités", detail: detail)
+    }
+
+    private var detail: String {
+        guard container.homeAssistantClient.state == .connected else { return "Indisponible" }
+        if case .failed = container.catalogAccess.store.syncState { return "Indisponible" }
+        guard let count = container.catalogAccess.knownCount else { return "Chargement…" }
+        return count == 0 ? "Aucune" : count.formatted()
     }
 }
 

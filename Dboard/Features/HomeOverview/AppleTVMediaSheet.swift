@@ -83,9 +83,8 @@ struct AppleTVMediaSheet: View {
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.medium))
-                    .frame(width: 32, height: 32)
-                    .glassEffect(.regular.interactive(), in: .circle)
                     .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
                     .contentShape(.rect)
             }
                 .accessibilityLabel("Fermer")

@@ -38,6 +38,7 @@ actor WebSocketMessageRouter {
         let resultFilter: ValueFilter?
         let snapshotPreparation: SnapshotPreparation?
         let snapshotHandler: SnapshotHandler?
+        let failedSubscriptionTransport: (any WebSocketTransport)?
     }
 
     private var sessionID: UUID?
@@ -93,11 +94,12 @@ actor WebSocketMessageRouter {
         timeout: Duration,
         eventFilter: ValueFilter? = nil,
         resultFilter: ValueFilter? = nil,
+        cleanupFailedSubscription: Bool = false,
         eventHandler: EventHandler? = nil
     ) async throws -> HACommandResponse {
         try await performRequest(type: type, payload: payload, transport: transport, session: expectedSession,
             timeout: timeout, subscription: eventHandler.map { Subscription(handler: $0, filter: eventFilter) },
-            resultFilter: resultFilter)
+            resultFilter: resultFilter, cleanupFailedSubscription: cleanupFailedSubscription)
     }
 
     /// Preparation is synchronous on this serial router; delivery is awaited in
@@ -132,7 +134,8 @@ actor WebSocketMessageRouter {
         type: String, payload: [String: JSONValue], transport: any WebSocketTransport,
         session expectedSession: UUID, timeout: Duration, subscription: Subscription? = nil,
         resultFilter: ValueFilter? = nil, snapshotPreparation: SnapshotPreparation? = nil,
-        snapshotHandler: SnapshotHandler? = nil, resultPreparation: ValuePreparation? = nil
+        snapshotHandler: SnapshotHandler? = nil, resultPreparation: ValuePreparation? = nil,
+        cleanupFailedSubscription: Bool = false
     ) async throws -> HACommandResponse {
         guard sessionID == expectedSession else { throw HARouterError.noSession }
         let id = nextID
@@ -150,7 +153,8 @@ actor WebSocketMessageRouter {
                     await self?.failRequest(id: id, session: expectedSession, error: .timeout)
                 }
                 pending[id] = Pending(continuation: continuation, timeoutTask: timeoutTask, resultPreparation: resultPreparation, resultFilter: resultFilter,
-                                      snapshotPreparation: snapshotPreparation, snapshotHandler: snapshotHandler)
+                                      snapshotPreparation: snapshotPreparation, snapshotHandler: snapshotHandler,
+                                      failedSubscriptionTransport: cleanupFailedSubscription ? transport : nil)
                 Task { [weak self] in
                     do { try await transport.send(text: text) }
                     catch { await self?.failRequest(id: id, session: expectedSession, error: .disconnected) }
@@ -202,6 +206,7 @@ actor WebSocketMessageRouter {
                 } catch { request.continuation.resume(throwing: error) }
             } else {
                 subscriptions.removeValue(forKey: id)
+                cleanupFailedSubscription(request, id: id, session: incomingSession)
                 request.continuation.resume(throwing: HARouterError.rejected(response.errorMessage ?? "Commande refusée."))
             }
         case "event":
@@ -240,6 +245,18 @@ actor WebSocketMessageRouter {
         guard expectedSession == sessionID, let request = pending.removeValue(forKey: id) else { return }
         request.timeoutTask.cancel()
         subscriptions.removeValue(forKey: id)
+        cleanupFailedSubscription(request, id: id, session: expectedSession)
         request.continuation.resume(throwing: error)
+    }
+
+    /// Opt-in for subscriptions whose server listener can precede acknowledgement.
+    /// Ordinary commands/subscriptions keep their existing failure behavior.
+    private func cleanupFailedSubscription(_ request: Pending, id: Int, session: UUID) {
+        guard let transport = request.failedSubscriptionTransport else { return }
+        Task {
+            _ = try? await self.request(type: "unsubscribe_events",
+                payload: ["subscription": .number(Double(id))], transport: transport,
+                session: session, timeout: .seconds(5))
+        }
     }
 }

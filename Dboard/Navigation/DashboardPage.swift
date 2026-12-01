@@ -3,6 +3,7 @@ import Foundation
 nonisolated enum DashboardPageKind: String, Codable, CaseIterable, Sendable {
     case home
     case lights
+    case outlets
     case security
     case energy
     case climate
@@ -14,6 +15,7 @@ nonisolated enum DashboardPageKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .home: "dboard.page.home"
         case .lights: "dboard.page.lights"
+        case .outlets: "dboard.page.outlets"
         case .security: "dboard.page.security"
         case .energy: "dboard.page.energy"
         case .climate: "dboard.page.climate"
@@ -68,7 +70,8 @@ nonisolated struct DashboardPage: Codable, Identifiable, Hashable, Sendable {
         DashboardPage(
             id: DashboardPageKind.vehicle.stableID!, title: "Voiture", icon: .system("car.fill"),
             order: 6, isVisible: false, kind: .vehicle
-        )
+        ),
+        system(.outlets, title: "Prises", icon: "powerplug.fill", order: 7)
     ]
 
     private static func system(
@@ -89,15 +92,13 @@ nonisolated struct DashboardNavigationLayout: Equatable, Sendable {
     init(pages: [DashboardPage]) {
         let fixedPages = pages.filter { !$0.isCustom }.sorted { $0.order < $1.order }
         let visible = fixedPages.filter(\.isVisible)
-        // The Other preference also controls the More entry in the tab bar.
-        // Hidden pages remain reachable through the same list from Navigation settings.
-        let allowsMoreTab = fixedPages.first { $0.kind == .other }?.isVisible == true
-        let needsMore = visible.count > 5 || fixedPages.count > visible.count
-        let directLimit = allowsMoreTab && needsMore ? 4 : 5
+        // A maximum of five native tab items prevents a second iOS-generated More tab.
+        // Overflow contains only visible destinations; Other is an ordinary system page.
+        let needsMore = visible.count > 5
+        let directLimit = needsMore ? 4 : 5
         directPages = Array(visible.prefix(directLimit))
-        let directIDs = Set(directPages.map(\.id))
-        overflowPages = fixedPages.filter { !directIDs.contains($0.id) }
-        showsMoreTab = allowsMoreTab && !overflowPages.isEmpty
+        overflowPages = needsMore ? Array(visible.dropFirst(directLimit)) : []
+        showsMoreTab = needsMore
     }
 
     var accessiblePageIDs: Set<String> {

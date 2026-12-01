@@ -19,6 +19,7 @@ struct HomeOverviewView: View {
     @State private var isOverviewVisible = false
     @State private var calendarOwner = UUID()
     @State private var calendarDate = Date()
+    @State private var problems: HomeProblemsState = .unavailable("Diagnostic indisponible")
     @Environment(\.dashboardAmbience) private var dashboardAmbience
 
     private var preferences: HomeOverviewPreferences { container.homeOverviewPreferences.preferences }
@@ -62,20 +63,23 @@ struct HomeOverviewView: View {
                 .symbolEffectsRemoved(!livingMotion)
                 .livingEntrance(entrance, order: 0, enabled: allowsMotion)
                 .padding(.horizontal, 12)
-                .padding(.top, 10)
+                .padding(.top, 3)
+                .padding(.bottom, 7)
                 GeometryReader { viewport in
                     ScrollView {
                         HomeDashboardSurface {
                             HomeDashboardVerticalLayout(minimumHeight: max(0, viewport.size.height - 2 * 12 - 2 * 18)) {
-                                HomeOverviewObservedContent {
-                                    HomeLivingCarousel(slides: slides, active: livingMotion) { slide in
-                                        HomeOverviewObservedContent { carouselSlide(slide) }
+                                if !slides.isEmpty {
+                                    HomeOverviewObservedContent {
+                                        HomeLivingCarousel(slides: slides, active: livingMotion, resourcesActive: isOverviewVisible && panelVisible && scenePhase == .active && detail == nil) { slide in
+                                            HomeOverviewObservedContent { carouselSlide(slide) }
+                                        }
                                     }
+                                    .livingEntrance(entrance, order: 1, enabled: allowsMotion)
                                 }
-                                .livingEntrance(entrance, order: 1, enabled: allowsMotion)
                                 HomeOverviewObservedContent { compactIndicators }
                                     .livingEntrance(entrance, order: 2, enabled: allowsMotion)
-                                if preferences.showsEnergy && !hasEnergySlide {
+                                if preferences.showsEnergy {
                                     HomeInsetSurface { HomeOverviewObservedContent { energyModule } }
                                 }
                                 if preferences.showsCameras {
@@ -94,6 +98,7 @@ struct HomeOverviewView: View {
                         .padding(.vertical, 12)
                     }
                     .scrollIndicators(.hidden)
+                    .scrollEdgeEffectHidden(true, for: .top)
                 }
             }
         }
@@ -134,6 +139,10 @@ struct HomeOverviewView: View {
         .onChange(of: container.homeAssistantClient.state) { _, _ in refresh() }
         .background {
             HomeOverviewCameraObservation { refresh() }
+            HomeProblemsObservation(
+                active: scenePhase == .active && ((isOverviewVisible && preferences.showsSlideProblems) || detail == .problems),
+                state: $problems
+            )
         }
         .onChange(of: container.homeOverviewPreferences.preferences) { _, _ in refresh() }
         .sheet(item: $detail, onDismiss: { cameraPlayback.releaseSheet() }) { item in detailSheet(item) }
@@ -158,21 +167,27 @@ struct HomeOverviewView: View {
 
     private var vehicle: VehicleSnapshot { VehicleSnapshot(store: container.entityStore) }
 
-    private var hasEnergySlide: Bool {
-        entity(preferences.currentPowerEntityID)?.availability == .available
-            || entity(preferences.todayEnergyEntityID)?.availability == .available
-    }
-
     private var slides: [HomeLivingSlide] {
-        var result: [HomeLivingSlide] = [.house]
-        if preferences.showsWeather {
-            let outdoor = measurement(preferences.outdoorTemperatureEntityID, fallbackUnit: "°C")
-            if outdoor.isAvailable || entity(preferences.weatherEntityID)?.availability == .available { result.append(.weather) }
+        let manual = preferences.orderedSlides.filter { preferences[keyPath: $0.visibilityKeyPath] }
+        guard preferences.automaticallyHidesInactiveSlides,
+              container.homeAssistantClient.state == .connected,
+              container.entityStore.sessionID == container.homeAssistantClient.activeSessionID,
+              container.entityStore.syncState == .synchronized else { return manual }
+        return manual.filter { slide in
+            switch slide {
+            case .calendar:
+                let summary = calendarSummary
+                return !summary.isComplete || !summary.events.isEmpty
+            case .media:
+                guard let player = entity(preferences.mediaPlayerEntityID), player.availability == .available,
+                      ["playing", "paused", "idle", "off", "standby", "on"].contains(player.state) else { return true }
+                return player.state == "playing"
+            case .problems:
+                if case let .ready(report) = problems { return !report.problems.isEmpty }
+                return true
+            default: return true
+            }
         }
-        if preferences.showsEnergy && hasEnergySlide { result.append(.energy) }
-        if vehicle.measurement("batterie") != "—" || vehicle.measurement("autonomie_de_la_batterie") != "—" || vehicle.raw("etat_de_charge") != nil || vehicle.plugged != nil { result.append(.vehicle) }
-        result.append(.calendar)
-        return result
     }
 
     private var localCalendar: Calendar {
@@ -216,7 +231,8 @@ struct HomeOverviewView: View {
         case .house:
             HomeSlideScene(category: "Maison", headline: globalHeadline,
                 supporting: openingPresentation.names.isEmpty ? container.homeAssistantClient.state.shortDescription : openingPresentation.names.joined(separator: " · "),
-                footnote: houseSlideFootnote + (openingPresentation.names.isEmpty ? "" : "\n" + container.homeAssistantClient.state.shortDescription), symbol: "house.fill", accent: sceneAccent)
+                footnote: [houseSlideFootnote, openingPresentation.names.isEmpty ? "" : container.homeAssistantClient.state.shortDescription]
+                    .filter { !$0.isEmpty }.joined(separator: "\n"), symbol: "house.fill", accent: sceneAccent)
         case .weather:
             let temperature = measurement(preferences.outdoorTemperatureEntityID, fallbackUnit: "°C")
             Button { detail = .weather } label: {
@@ -239,12 +255,71 @@ struct HomeOverviewView: View {
             }
             .buttonStyle(HomeLivingPressStyle())
             .accessibilityHint("Afficher le calendrier")
+        case .problems:
+            Button { detail = .problems } label: {
+                HomeSlideScene(category: "Problèmes", headline: "", supporting: "", footnote: "",
+                    symbol: problemsSymbol, accent: problemsAccent,
+                    customContent: AnyView(HomeProblemsSlideContent(state: problems)))
+            }.buttonStyle(HomeLivingPressStyle()).accessibilityHint("Afficher tous les problèmes")
+        case .media:
+            Button { detail = .media } label: {
+                HomeSlideScene(category: "Média", headline: "", supporting: "", footnote: "",
+                    symbol: "play.rectangle.fill", accent: .purple,
+                    customContent: AnyView(HomeMediaSlideContent()))
+            }.buttonStyle(HomeLivingPressStyle()).accessibilityHint("Ouvrir le lecteur multimédia")
+        case .camera:
+            Button {
+                cameraPlayback.sheetPresented = true
+                detail = .camera
+            } label: {
+                HomeSlideScene(category: "Caméra", headline: "", supporting: "", footnote: "",
+                    symbol: "video.fill", accent: .blue,
+                    customContent: AnyView(HomeCameraSlideContent(focus: store.focusedCamera)),
+                    backgroundContent: AnyView(HomeCameraSlideBackground(focus: store.focusedCamera)))
+            }.buttonStyle(HomeLivingPressStyle()).accessibilityHint("Afficher la caméra")
+        case .openings:
+            Button { detail = .additionalOpenings } label: {
+                HomeSlideScene(category: "Portail / Garage", headline: "", supporting: "", footnote: "",
+                    symbol: "door.garage.closed", accent: homeOpeningAccent,
+                    customContent: AnyView(HomeOpeningSlideContent(ids: preferences.additionalOpeningIDs)))
+            }.buttonStyle(HomeLivingPressStyle()).accessibilityHint("Afficher les ouvrants")
         case .vehicle:
             let snapshot = vehicle
-            HomeSlideScene(category: "Mégane E-Tech", headline: snapshot.status.label,
-                supporting: [snapshot.measurement("batterie") == "—" ? nil : "Batterie " + snapshot.measurement("batterie"), snapshot.measurement("autonomie_de_la_batterie") == "—" ? nil : "Autonomie " + snapshot.measurement("autonomie_de_la_batterie")].compactMap { $0 }.joined(separator: " · "),
-                footnote: "Votre véhicule", symbol: "car.side.fill", accent: snapshot.status.color)
+            Button { detail = .vehicle } label: {
+                HomeSlideScene(category: "Mégane E-Tech", headline: snapshot.status.label,
+                    supporting: [snapshot.measurement("batterie") == "—" ? nil : "Batterie " + snapshot.measurement("batterie"), snapshot.measurement("autonomie_de_la_batterie") == "—" ? nil : "Autonomie " + snapshot.measurement("autonomie_de_la_batterie")].compactMap { $0 }.joined(separator: " · "),
+                    footnote: "Votre véhicule", symbol: "car.side.fill", accent: snapshot.status.color, headerImage: "Megane")
+            }
+            .buttonStyle(HomeLivingPressStyle())
+            .accessibilityHint("Afficher le véhicule")
         }
+    }
+
+    private var homeOpeningAccent: Color {
+        guard container.homeAssistantClient.state == .connected,
+              container.entityStore.sessionID == container.homeAssistantClient.activeSessionID,
+              container.entityStore.syncState == .synchronized else { return .secondary }
+        let ids = Set(preferences.additionalOpeningIDs.filter { !$0.isEmpty })
+        let states = ids.map { id in
+            let source = entity(id)
+            return homeOpeningState(id: id, state: source?.state ?? "unknown", availability: source?.availability ?? .unknown)
+        }
+        if states.contains("Ouvert") { return .red }
+        if states.contains("Ouverture en cours") || states.contains("Fermeture en cours") { return .orange }
+        if !states.isEmpty && states.allSatisfy({ $0 == "Fermé" }) { return .green }
+        return .secondary
+    }
+
+    private var problemsSymbol: String {
+        if case let .ready(report) = problems {
+            return report.problems.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+        }
+        return "questionmark.circle"
+    }
+
+    private var problemsAccent: Color {
+        if case let .ready(report) = problems { return report.problems.isEmpty ? .green : .orange }
+        return .gray
     }
 
     private var openingPresentation: HomeOpeningPresentation {
@@ -253,8 +328,12 @@ struct HomeOverviewView: View {
 
     private var houseSlideFootnote: String {
         var parts: [String] = []
-        if preferences.showsLights { parts.append(lights.activeCount.map { "\($0) lumière(s) allumée(s)" } ?? lights.fallbackState ?? "Lumières indisponibles") }
-        if preferences.showsOpenings { parts.append(openings.activeCount.map { "\($0) ouvrant(s) ouvert(s)" } ?? openings.fallbackState ?? "Ouvrants indisponibles") }
+        if let count = lights.activeCount {
+            if count > 0 { parts.append("\(count) lumière(s) allumée(s)") }
+        } else { parts.append(lights.fallbackState ?? "Lumières indisponibles") }
+        if let count = openings.activeCount {
+            if count > 0 { parts.append("\(count) ouvrant(s) ouvert(s)") }
+        } else { parts.append(openings.fallbackState ?? "Ouvrants indisponibles") }
         return parts.joined(separator: " · ")
     }
 
@@ -474,6 +553,14 @@ struct HomeOverviewView: View {
 
     @ViewBuilder private func detailSheet(_ item: HomeOverviewDetail) -> some View {
         switch item {
+        case .problems: HomeProblemsSheet(state: problems)
+        case .media: AppleTVMediaSheet()
+        case .additionalOpenings:
+            HomeOpeningsDetailView(entities: Array(Set(preferences.additionalOpeningIDs.filter { !$0.isEmpty })).sorted().map { id in
+                let source = entity(id)
+                return HomeEntityStatus(id: id, name: source?.attributes["friendly_name"]?.stringValue ?? id,
+                    state: source?.state ?? "unknown", availability: source?.availability ?? .unknown)
+            }, showsAllStates: true)
         case .lights: HomeLightsDetailView(entities: lights.entities)
         case .openings: HomeOpeningsDetailView(entities: openings.entities)
         case .alarm: HomeAlarmDetailView(entityID: preferences.alarmEntityID)
@@ -481,6 +568,11 @@ struct HomeOverviewView: View {
         case .solar: SolarOverviewView()
         case .weather: WeatherOverviewView()
         case .climate: IndoorTemperatureOverviewView()
+        case .vehicle:
+            DboardSheetContainer(title: "Mégane E-Tech") {
+                VehicleOverviewView()
+            }
+            .presentationDetents([.large])
         case .calendar:
             DboardSheetContainer(title: "Calendrier") {
                 AppBackground {
@@ -492,6 +584,166 @@ struct HomeOverviewView: View {
             }
             .presentationDetents([.large])
         }
+    }
+}
+
+/// Only this non-layout view observes store revisions. Reading the dictionaries in the
+/// task transfers COW snapshots; all enumeration runs on the preparation actor.
+private struct HomeProblemsObservation: View {
+    @Environment(AppContainer.self) private var container
+    let active: Bool
+    @Binding var state: HomeProblemsState
+    @State private var preparation = HomeProblemsPreparation()
+    @State private var completedRequest: Request?
+    @State private var completedReport: HomeProblemsReport?
+
+    private struct Request: Equatable {
+        let session: UUID?
+        let revision: Int
+        let registryRevision: Int
+        let synchronization: HAEntitySyncState
+        let connected: Bool
+    }
+
+    private var request: Request? {
+        guard active else { return nil }
+        return Request(session: container.entityStore.sessionID,
+            revision: container.entityStore.revision,
+            registryRevision: container.entityCatalog.revision,
+            synchronization: container.entityStore.syncState,
+            connected: container.homeAssistantClient.state == .connected)
+    }
+
+    var body: some View {
+        let input = request
+        Color.clear.allowsHitTesting(false)
+            .task(id: input) {
+                guard let input else {
+                    state = .unavailable("Diagnostic indisponible")
+                    completedRequest = nil
+                    completedReport = nil
+                    return
+                }
+                guard input.connected else {
+                    state = .unavailable("Home Assistant déconnecté")
+                    return
+                }
+                guard input.synchronization == .synchronized else {
+                    if case let .failed(message) = input.synchronization {
+                        state = .unavailable(message)
+                    } else {
+                        state = .unavailable("En attente de la synchronisation Home Assistant")
+                    }
+                    return
+                }
+                if input == completedRequest, let report = completedReport {
+                    state = .ready(report)
+                    return
+                }
+                if completedRequest?.session != input.session || completedReport == nil {
+                    state = .loading
+                }
+                do {
+                    let report = try await preparation.prepare(
+                        entities: container.entityStore.entitiesByID,
+                        catalog: container.entityCatalog.entriesByID
+                    )
+                    try Task.checkCancellation()
+                    guard input == request else { return }
+                    completedRequest = input
+                    completedReport = report
+                    state = .ready(report)
+                } catch is CancellationError {
+                    // A newer revision or leaving Home cancels obsolete work.
+                } catch {
+                    state = .unavailable("Impossible de préparer le diagnostic")
+                }
+            }
+    }
+}
+
+private struct HomeProblemsSlideContent: View {
+    let state: HomeProblemsState
+
+    var body: some View {
+        switch state {
+        case .loading:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Diagnostic indisponible").font(.headline)
+                ProgressView("Analyse en cours…").font(.caption)
+            }
+        case let .unavailable(message):
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Diagnostic indisponible").font(.headline)
+                if message != "Diagnostic indisponible" {
+                    Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        case let .ready(report):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(report.problems.count) problème\(report.problems.count > 1 ? "s" : "")")
+                    .font(.title3.weight(.semibold)).monospacedDigit()
+                if report.problems.isEmpty {
+                    Text("Aucun problème détecté").font(.subheadline)
+                } else {
+                    ForEach(report.preview) { problem in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(problem.name).font(.caption.weight(.semibold)).lineLimit(1)
+                            Text(problem.category.title + " · " + problem.value)
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    if report.problems.count > 3 {
+                        Text("+ \(report.problems.count - 3) autres").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct HomeProblemsSheet: View {
+    let state: HomeProblemsState
+
+    var body: some View {
+        DboardSheetContainer(title: "Problèmes") {
+            switch state {
+            case .loading:
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Analyse en cours…").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            case let .unavailable(message):
+                ContentUnavailableView("Diagnostic indisponible", systemImage: "exclamationmark.triangle",
+                    description: Text(message))
+            case let .ready(report):
+                List {
+                    if report.problems.isEmpty {
+                        Section {
+                            Label("Aucun problème détecté", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    ForEach(report.groups) { group in
+                        Section(group.category.title) {
+                            ForEach(group.problems) { problem in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(problem.name).font(.body.weight(.medium))
+                                    Text(problem.value).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(problem.id).font(.caption).foregroundStyle(.secondary)
+                                }.accessibilityElement(children: .combine)
+                            }
+                        }
+                    }
+                    Section {
+                        Text("Diagnostic limité aux entités suivies par DBoard et aux informations fournies par Home Assistant.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -550,7 +802,7 @@ struct HomeOpeningPresentation {
     }
 }
 
-private enum HomeOverviewDetail: String, Identifiable { case lights, openings, alarm, camera, weather, climate, solar, calendar; var id: String { rawValue } }
+private enum HomeOverviewDetail: String, Identifiable { case lights, openings, alarm, camera, weather, climate, solar, calendar, vehicle, media, additionalOpenings, problems; var id: String { rawValue } }
 
 struct HomeAtmosphericBackground<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -613,7 +865,8 @@ struct HomeArtworkAmbience: View {
             ZStack {
                 artworkImage(in: geometry.size)
                     .blur(radius: 60, opaque: true)
-                    .saturation(colorScheme == .dark ? 1.9 : 1.65)
+                    // Keep the full poster's color balance for the global backdrop.
+                    .saturation(usesFullArtwork ? 1 : (colorScheme == .dark ? 1.9 : 1.65))
                 if !usesFullArtwork {
                     LinearGradient(
                         colors: [accent.opacity(0.18), counterAccent.opacity(0.22), accent.opacity(0.18)],
@@ -1027,16 +1280,172 @@ private extension View {
     }
 }
 
-private enum HomeLivingSlide: String, Identifiable, Hashable {
-    case house, weather, energy, vehicle, calendar
-    var id: Self { self }
-    var title: String {
-        switch self { case .house: "Maison"; case .weather: "Météo"; case .energy: "Énergie"; case .vehicle: "Voiture"; case .calendar: "Calendrier" }
+/// Uses the artwork already loaded by HomeView; this slide performs no media I/O.
+private struct HomeMediaSlideContent: View {
+    @Environment(AppContainer.self) private var container
+    @Environment(\.dashboardAmbience) private var ambience
+
+    var body: some View {
+        let preferences = container.homeOverviewPreferences.preferences
+        let media = HAAppleTVSnapshot(entity: container.entityStore.entity(id: preferences.mediaPlayerEntityID), selectedEntityID: preferences.mediaPlayerEntityID)
+        let source = HAAppleTVSnapshot(entity: container.entityStore.entity(id: preferences.artworkMediaPlayerEntityID), selectedEntityID: preferences.artworkMediaPlayerEntityID)
+        if !media.isPlaying {
+            GeometryReader { proxy in
+                Image(systemName: "apple.logo")
+                    .resizable().scaledToFit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: max(0, min(proxy.size.width, proxy.size.height) * 0.8),
+                           height: max(0, min(proxy.size.width, proxy.size.height) * 0.8))
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .accessibilityLabel("Aucune lecture en cours")
+            }
+        } else {
+            HStack(spacing: 14) {
+                ZStack {
+                    if media.hasMedia, let identity = media.artworkIdentity(from: source),
+                       ambience?.identity == identity, let artwork = ambience?.artwork {
+                        Image(artwork.image, scale: 1, label: Text("Pochette du média"))
+                            .resizable().scaledToFill()
+                    } else {
+                        Image(systemName: media.fallbackSymbol)
+                            .font(.system(size: media.fallbackSymbol == "apple.logo" ? 76 : 48, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(width: 92, height: 92)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(media.hasMedia ? media.sheetTitle : "Aucune lecture en cours")
+                        .font(.headline).lineLimit(2)
+                    Text(media.hasMedia ? media.sheetSubtitle : media.playerName)
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(media.isPlaying ? "En lecture" : media.subtitle)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let position = media.position, let duration = media.duration {
+                        ProgressView(value: position, total: duration).tint(.purple)
+                            .accessibilityLabel("Progression du média")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 
+
+private struct HomeCameraSlideBackground: View {
+    @Environment(\.homeSlideResourcesActive) private var active
+    let focus: HomeCameraFocus
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.65)
+            if active {
+                HomeCameraImageView(entityID: focus.association?.cameraEntityID, isActive: true,
+                    contentMode: .fill, showsBackground: false, refreshesContinuously: false)
+                    .foregroundStyle(.white)
+                    .id(focus.association?.cameraEntityID)
+            }
+        }
+        .overlay {
+            LinearGradient(colors: [.black.opacity(0.4), .black.opacity(0.15), .black.opacity(0.8)],
+                startPoint: .top, endPoint: .bottom)
+        }
+        .clipped()
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HomeCameraSlideContent: View {
+    let focus: HomeCameraFocus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Spacer(minLength: 0)
+            Label(focus.association?.name ?? "Aucune caméra configurée", systemImage: "video.fill")
+                .font(.headline).lineLimit(2)
+            if focus.isDetection {
+                Label("Activité détectée", systemImage: "sensor.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+private struct HomeOpeningSlideContent: View {
+    @Environment(AppContainer.self) private var container
+    let ids: [String]
+    private var sources: [String] { Array(Set(ids.filter { !$0.isEmpty })).sorted() }
+
+    var body: some View {
+        let garage = sources.filter { $0.localizedCaseInsensitiveContains("garage") }
+        let other = sources.filter { !garage.contains($0) }
+        if sources.isEmpty {
+            Label("Aucun ouvrant configuré", systemImage: "door.garage.closed")
+                .font(.subheadline).foregroundStyle(.secondary)
+        } else {
+            VStack(spacing: 12) {
+                if !other.isEmpty { zone(other, title: "Portail", symbol: "door.left.hand.open") }
+                if !other.isEmpty && !garage.isEmpty { Divider() }
+                if !garage.isEmpty { zone(garage, title: "Garage", symbol: "door.garage.closed") }
+            }
+        }
+    }
+
+    private func zone(_ ids: [String], title: String, symbol: String) -> some View {
+        let synchronized = container.homeAssistantClient.state == .connected
+            && container.entityStore.sessionID == container.homeAssistantClient.activeSessionID
+            && container.entityStore.syncState == .synchronized
+        return HStack(spacing: 12) {
+            Image(systemName: symbol).font(.title2).frame(width: 32).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline.weight(.semibold))
+                ForEach(ids, id: \.self) { id in
+                    let entity = container.entityStore.entity(id: id)
+                    let state = synchronized
+                        ? homeOpeningState(id: id, state: entity?.state ?? "unknown", availability: entity?.availability ?? .unknown)
+                        : "Inconnu"
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if ids.count > 1 {
+                                Text(entity?.friendlyName ?? id).font(.caption.weight(.medium)).lineLimit(1)
+                            }
+                            Text(state).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Circle().fill(state == "Ouvert" ? Color.red : state == "Fermé" ? .green : state.contains("cours") ? .orange : .secondary)
+                            .frame(width: 6, height: 6).accessibilityHidden(true)
+                    }
+                    .accessibilityLabel("\(entity?.friendlyName ?? id), \(state)")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+
+private func homeOpeningState(id: String, state: String, availability: HAEntityAvailability) -> String {
+    guard availability == .available else { return availability == .unavailable ? "Indisponible" : "Inconnu" }
+    switch state {
+    case "open": return "Ouvert"
+    case "closed": return "Fermé"
+    case "opening": return "Ouverture en cours"
+    case "closing": return "Fermeture en cours"
+    case "on" where id.hasPrefix("binary_sensor."): return "Ouvert"
+    case "off" where id.hasPrefix("binary_sensor."): return "Fermé"
+    default: return "Inconnu"
+    }
+}
+
+
 private extension EnvironmentValues {
     @Entry var homeSlideHeight: CGFloat? = nil
+    @Entry var homeSlideResourcesActive = false
 }
 
 /// Intrinsic content is measured before expansion so shorter updates can shrink the carousel.
@@ -1060,6 +1469,9 @@ private struct HomeSlideScene: View {
     let symbol: String
     let accent: Color
     var calendarSummary: CalendarTodaySummary? = nil
+    var customContent: AnyView? = nil
+    var backgroundContent: AnyView? = nil
+    var headerImage: String? = nil
     @Environment(\.calendar) private var environmentCalendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
@@ -1071,14 +1483,25 @@ private struct HomeSlideScene: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 10) {
-                Text(category).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Text(category).font(.subheadline.weight(.medium))
+                    .foregroundStyle(backgroundContent == nil ? Color.secondary : .white)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: symbol).font(.system(size: symbolSize, weight: .light))
-                    .symbolRenderingMode(.hierarchical).foregroundStyle(accent)
-                    .symbolEffect(.bounce, value: symbol)
-                    .accessibilityHidden(true)
+                if let headerImage {
+                    Image(headerImage).resizable().scaledToFit()
+                        .frame(width: 153, height: symbolSize * 1.18)
+                        .frame(width: 153, height: symbolSize)
+                        .offset(x: 6)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: symbol).font(.system(size: symbolSize, weight: .light))
+                        .symbolRenderingMode(.hierarchical).foregroundStyle(accent)
+                        .symbolEffect(.bounce, value: symbol)
+                        .accessibilityHidden(true)
+                }
             }
-            if let calendarSummary {
+            if let customContent {
+                customContent.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if let calendarSummary {
                 calendarPreview(calendarSummary)
             } else {
                 Text(headline).font(.system(.largeTitle, design: .rounded, weight: .semibold))
@@ -1093,15 +1516,15 @@ private struct HomeSlideScene: View {
             }
         }
         .padding(18)
-        .fixedSize(horizontal: false, vertical: calendarSummary == nil)
+        .fixedSize(horizontal: false, vertical: calendarSummary == nil && customContent == nil)
         .background {
-            if calendarSummary == nil {
+            if calendarSummary == nil && customContent == nil {
                 GeometryReader { proxy in
                     Color.clear.preference(key: HomeSlideIntrinsicHeight.self, value: proxy.size.height)
                 }
             }
         }
-        .frame(height: calendarSummary == nil ? nil : (sharedHeight ?? 240), alignment: .top)
+        .frame(height: calendarSummary == nil && customContent == nil ? nil : (sharedHeight ?? 240), alignment: .top)
         .frame(maxWidth: .infinity, minHeight: sharedHeight ?? 0, alignment: .topLeading)
         .background {
             RoundedRectangle(cornerRadius: 22)
@@ -1135,15 +1558,11 @@ private struct HomeSlideScene: View {
                             }
                     }
                 }
-                .accessibilityHidden(true)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 22)
-                .strokeBorder(
-                    colorScheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.19),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
+                .overlay {
+                    if let backgroundContent {
+                        backgroundContent.clipShape(RoundedRectangle(cornerRadius: 22))
+                    }
+                }
                 .accessibilityHidden(true)
         }
         .contentShape(.rect)
@@ -1194,9 +1613,10 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
     @ScaledMetric(relativeTo: .largeTitle) private var initialPageHeight = 240
     let slides: [HomeLivingSlide]
     let active: Bool
+    let resourcesActive: Bool
     @ViewBuilder let content: (HomeLivingSlide) -> SlideContent
     @State private var carouselVisible = false
-    @State private var selection: HomeLivingSlide? = .house
+    @State private var selection: HomeLivingSlide?
     @State private var heights: [HomeLivingSlide: CGFloat] = [:]
     @State private var manualScrolling = false
     @State private var resumeAt = Date.distantPast
@@ -1217,14 +1637,36 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
         slides.compactMap { heights[$0] }.max() ?? initialPageHeight
     }
 
+    private var pagination: some View {
+        GeometryReader { proxy in
+            let naturalWidth = CGFloat(slides.count * 5 + 11 + max(0, slides.count - 1) * 7)
+            let scale = min(1, max(0, proxy.size.width) / max(1, naturalWidth))
+            HStack(spacing: 7 * scale) {
+                ForEach(slides) { slide in
+                    Capsule().fill(selection == slide ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.22))
+                        .frame(width: (selection == slide ? 16 : 5) * scale, height: 5)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(height: 44) // Preserve the existing vertical layout, without touch targets.
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Slideshow")
+        .accessibilityValue(selection.map { slide in
+            "\(slide.title), page \((slides.firstIndex(of: slide) ?? 0) + 1) sur \(slides.count)"
+        } ?? "Aucune page")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(.horizontal) {
-                // Keep each slide at the full carousel width, with a visible gap while swiping.
+                // Relative widths exclude the scroll content margins, keeping the glass inset and centered.
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(slides) { slide in
                         content(slide)
                             .environment(\.homeSlideHeight, pageHeight)
+                            .environment(\.homeSlideResourcesActive, resourcesActive && carouselVisible && selection == slide)
                             .onPreferenceChange(HomeSlideIntrinsicHeight.self) { height in
                                 guard height > 0 else { return }
                                 if abs((heights[slide] ?? 0) - height) > 0.5 {
@@ -1239,6 +1681,7 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
                 }
                 .scrollTargetLayout()
             }
+            .contentMargins(.horizontal, 4, for: .scrollContent)
             .frame(height: pageHeight)
             .scrollIndicators(.hidden)
             // View alignment accounts for the inter-card gap; paging would drift after each slide.
@@ -1252,25 +1695,9 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
                 }
             }
             if slides.count > 1 {
-                HStack(spacing: 2) {
-                    ForEach(slides) { slide in
-                        Button {
-                            resumeAt = .now.addingTimeInterval(12)
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.5)) { selection = slide }
-                        } label: {
-                            Capsule().fill(selection == slide ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.22))
-                                .frame(width: selection == slide ? 16 : 5, height: 5)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(HomeLivingPressStyle())
-                        .accessibilityLabel(slide.title)
-                        .accessibilityValue(selection == slide ? "Page actuelle" : "")
-                        .accessibilityAddTraits(selection == slide ? [.isSelected] : [])
-                    }
-                }
+                pagination
                 .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: selection)
-                // Compact the pagination without shrinking its 44-pt touch targets.
+                // Keep the dashboard spacing while the indicators stay purely visual.
                 .padding(.bottom, -10)
             }
         }
@@ -1329,12 +1756,20 @@ private struct HomeLightsDetailView: View {
 
 private struct HomeOpeningsDetailView: View {
     let entities: [HomeEntityStatus]
+    var showsAllStates = false
     private var opened: [HomeEntityStatus] { entities.filter { $0.availability == .available && ["on", "open", "opening"].contains($0.state) } }
     private var unavailable: [HomeEntityStatus] { entities.filter { $0.availability != .available } }
-    var body: some View { DboardSheetContainer(title: "Ouvrants ouverts") { List {
-        if opened.isEmpty && unavailable.isEmpty { ContentUnavailableView("Tous les ouvrants surveillés sont fermés", systemImage: "door.left.hand.closed") }
-        if !opened.isEmpty { Section("Ouverts") { ForEach(opened) { Label($0.name, systemImage: openingSymbol($0.id)) } } }
-        if !unavailable.isEmpty { Section("Inconnus ou indisponibles") { ForEach(unavailable) { opening in VStack(alignment: .leading) { Text(opening.name); Text(opening.id).font(.caption).foregroundStyle(.secondary) } } } }
+    var body: some View { DboardSheetContainer(title: showsAllStates ? "Portail / Garage" : "Ouvrants ouverts") { List {
+        if showsAllStates {
+            if entities.isEmpty { ContentUnavailableView("Aucun ouvrant configuré", systemImage: "door.garage.closed") }
+            ForEach(entities) { opening in
+                LabeledContent(opening.name, value: homeOpeningState(id: opening.id, state: opening.state, availability: opening.availability))
+            }
+        } else {
+            if opened.isEmpty && unavailable.isEmpty { ContentUnavailableView("Tous les ouvrants surveillés sont fermés", systemImage: "door.left.hand.closed") }
+            if !opened.isEmpty { Section("Ouverts") { ForEach(opened) { Label($0.name, systemImage: openingSymbol($0.id)) } } }
+            if !unavailable.isEmpty { Section("Inconnus ou indisponibles") { ForEach(unavailable) { opening in VStack(alignment: .leading) { Text(opening.name); Text(opening.id).font(.caption).foregroundStyle(.secondary) } } } }
+        }
     } }.presentationDetents([.medium, .large]) }
     private func openingSymbol(_ id: String) -> String { id.localizedCaseInsensitiveContains("window") || id.localizedCaseInsensitiveContains("fenetre") ? "window.vertical.open" : id.localizedCaseInsensitiveContains("garage") ? "door.garage.open" : "door.left.hand.open" }
 }
@@ -1354,7 +1789,7 @@ private struct HomeAlarmDetailView: View {
 private struct HomeCameraDetailView: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedDetent: PresentationDetent = .medium
+    @State private var selectedDetent: PresentationDetent = .large
     @State private var appeared = false
     @State private var cameraID: String?
     @State private var cameraName: String?
@@ -1364,8 +1799,11 @@ private struct HomeCameraDetailView: View {
 
     var body: some View {
         DboardSheetContainer(title: cameraName ?? "Caméra") {
-            HomeCameraSheetVideo(entityID: cameraID, playback: playback)
-                .padding()
+            GeometryReader { geometry in
+                HomeCameraSheetVideo(entityID: cameraID, playback: playback,
+                    aspectRatio: max(geometry.size.width / max(geometry.size.height, 1), 0.1))
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
         }
         .presentationDetents([.medium, .large], selection: $selectedDetent)
         .onAppear {
@@ -1402,6 +1840,7 @@ struct HomeCameraImageView: View {
     let isActive: Bool
     var contentMode: ContentMode = .fill
     var showsBackground = true
+    var refreshesContinuously = true
 
     private struct Request: Equatable {
         let entityID: String?
@@ -1488,6 +1927,7 @@ struct HomeCameraImageView: View {
                     return
                 }
             }
+            guard refreshesContinuously else { return }
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
         }
     }
@@ -1500,7 +1940,26 @@ private func levelColor(_ level: HomeOverviewLevel) -> Color {
 private func weatherSymbol(_ state: String?) -> String {
     switch state { case "sunny": "sun.max.fill"; case "cloudy": "cloud.fill"; case "rainy", "pouring": "cloud.rain.fill"; case "snowy": "snowflake"; case "lightning", "lightning-rainy": "cloud.bolt.rain.fill"; case "partlycloudy": "cloud.sun.fill"; default: "cloud.fill" }
 }
-private func weatherLabel(_ state: String) -> String { state.replacingOccurrences(of: "-", with: " ").capitalized }
+private func weatherLabel(_ state: String) -> String {
+    switch state.lowercased() {
+    case "cloudy": "Nuageux"
+    case "partlycloudy": "Partiellement nuageux"
+    case "sunny": "Ensoleillé"
+    case "clear-night": "Nuit dégagée"
+    case "rainy": "Pluvieux"
+    case "pouring": "Fortes pluies"
+    case "snowy": "Neigeux"
+    case "snowy-rainy": "Pluie et neige"
+    case "fog": "Brouillard"
+    case "windy": "Venteux"
+    case "windy-variant": "Vent variable"
+    case "lightning": "Orageux"
+    case "lightning-rainy": "Orages et pluie"
+    case "hail": "Grêle"
+    case "exceptional": "Conditions exceptionnelles"
+    default: state.replacingOccurrences(of: "-", with: " ").capitalized
+    }
+}
 
 #Preview("Accueil clair") { NavigationStack { HomeOverviewView() }.environment(AppContainer()).environment(AppRouter()).preferredColorScheme(.light) }
 #Preview("Accueil sombre") { NavigationStack { HomeOverviewView() }.environment(AppContainer()).environment(AppRouter()).preferredColorScheme(.dark) }

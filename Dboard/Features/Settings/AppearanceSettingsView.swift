@@ -13,7 +13,7 @@ struct AppearanceSettingsView: View {
                         Text(theme.title).tag(theme)
                     }
                 }
-                .pickerStyle(.inline)
+                .pickerStyle(.menu)
             }
 
             Section("Animations et interactions") {

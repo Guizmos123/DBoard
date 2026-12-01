@@ -15,12 +15,18 @@ final class HAEntityCatalogAccess {
     @ObservationIgnored private var indexTask: Task<Void, Never>?
     private(set) var cacheGeneration = UUID()
     @ObservationIgnored private var indexVersion = UUID()
+    @ObservationIgnored private var indexedCatalogueRevision: Int?
     private var countSession: UUID?
     private var cachedCount = 0
     private(set) var indexRevision = 0
 
-    /// The settings summary must never acquire the catalogue just for a count.
-    var lastKnownCount: Int { countSession == client.activeSessionID ? cachedCount : 0 }
+    /// Count of the complete catalogue, shared by settings and catalogue consumers.
+    var knownCount: Int? {
+        guard let session = client.activeSessionID, countSession == session,
+              owners.isEmpty || store.syncState == .synchronized else { return nil }
+        return cachedCount
+    }
+    var lastKnownCount: Int { knownCount ?? 0 }
 
     init(client: any HAEntityCommanding, catalog: EntityCatalog, operationalStore: HAEntityStore? = nil) {
         let store = HAEntityStore()
@@ -70,6 +76,7 @@ final class HAEntityCatalogAccess {
 
     private func clearCache(resetCount: Bool) {
         indexTask?.cancel(); indexTask = nil
+        indexedCatalogueRevision = nil
         cacheGeneration = UUID()
         let oldVersion = indexVersion
         indexVersion = UUID()
@@ -83,14 +90,22 @@ final class HAEntityCatalogAccess {
 
     private func observeMetadata(generation: UUID) {
         guard self.cacheGeneration == generation, !owners.isEmpty else { return }
-        _ = withObservationTracking { store.catalogueRevision } onChange: { [weak self] in
+        _ = withObservationTracking {
+            _ = store.catalogueRevision
+            _ = store.syncState
+        } onChange: { [weak self] in
             Task { @MainActor in self?.observeMetadata(generation: generation) }
         }
         // O(1) COW transfer. Enumeration, normalization and sorting happen on the
         // index actor, only for inventory/name metadata changes, never state ticks.
         let entities = store.entitiesByID
-        cachedCount = entities.count
-        countSession = client.activeSessionID
+        if store.syncState == .synchronized {
+            cachedCount = entities.count
+            countSession = client.activeSessionID
+        }
+        // Freshness can change without inventory/name changes; do not rebuild the index.
+        guard indexedCatalogueRevision != store.catalogueRevision else { return }
+        indexedCatalogueRevision = store.catalogueRevision
         indexTask?.cancel()
         let version = UUID()
         indexVersion = version

@@ -10,34 +10,44 @@ struct HomeOverviewSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Modules") {
-                preferenceToggle("Afficher les lumières", \.showsLights)
-                preferenceToggle("Afficher les ouvrants", \.showsOpenings)
-                preferenceToggle("Afficher l’alarme", \.showsAlarm)
-                preferenceToggle("Afficher les caméras", \.showsCameras)
-                preferenceToggle("Afficher la météo", \.showsWeather)
-                preferenceToggle("Afficher le climat intérieur", \.showsIndoorClimate)
-                preferenceToggle("Afficher l’énergie", \.showsEnergy)
+            NavigationLink("Slideshow") {
+                HomeSlideshowSettingsView()
             }
-            Section("Sources") {
-                sourceRow("Lumières", keyPath: \.lightsGroupID, domains: ["group"])
-                sourceRow("Portes", keyPath: \.doorsGroupID, domains: ["group"])
-                sourceRow("Fenêtres", keyPath: \.windowsGroupID, domains: ["group"])
-                sourceRow("Lecteur de contrôle", keyPath: \.mediaPlayerEntityID, domains: ["media_player"])
-                sourceRow("Source des pochettes", keyPath: \.artworkMediaPlayerEntityID, domains: ["media_player"])
-                sourceRow("Alarme", keyPath: \.alarmEntityID, domains: ["alarm_control_panel"])
-                sourceRow("Météo", keyPath: \.weatherEntityID, domains: ["weather"])
-                sourceRow("Température extérieure", keyPath: \.outdoorTemperatureEntityID, domains: ["sensor"])
-                sourceRow("Température intérieure", keyPath: \.indoorTemperatureEntityID, domains: ["sensor"])
-                sourceRow("Humidité", keyPath: \.humidityEntityID, domains: ["sensor"])
-                sourceRow("Puissance", keyPath: \.currentPowerEntityID, domains: ["sensor"])
-                sourceRow("Énergie du jour", keyPath: \.todayEnergyEntityID, domains: ["sensor"])
+            NavigationLink("Modules") {
+                Form {
+                    Section("Modules") {
+                        preferenceToggle("Afficher les lumières", \.showsLights)
+                        preferenceToggle("Afficher les ouvrants", \.showsOpenings)
+                        preferenceToggle("Afficher les caméras", \.showsCameras)
+                        preferenceToggle("Afficher la météo", \.showsWeather)
+                        preferenceToggle("Afficher le climat intérieur", \.showsIndoorClimate)
+                        preferenceToggle("Afficher l’énergie", \.showsEnergy)
+                    }
+                }
+                .navigationTitle("Modules")
+                .navigationBarTitleDisplayMode(.inline)
             }
-            Section("Lumières suivies") {
-                selectedEntities(preferences.includedLightIDs)
-                    .onDelete { remove($0, from: \.includedLightIDs) }
-                Button("Ajouter une lumière", systemImage: "plus") {
-                    chooseEntity("Ajouter une lumière", domains: ["light"]) { add($0, to: \.includedLightIDs) }
+            NavigationLink("Sources") {
+                Form {
+                    Section("Sources") {
+                        sourceRow("Lumières", keyPath: \.lightsGroupID, domains: ["group"])
+                        sourceRow("Portes", keyPath: \.doorsGroupID, domains: ["group"])
+                        sourceRow("Fenêtres", keyPath: \.windowsGroupID, domains: ["group"])
+                        sourceRow("Lecteur de contrôle", keyPath: \.mediaPlayerEntityID, domains: ["media_player"])
+                        sourceRow("Source des pochettes", keyPath: \.artworkMediaPlayerEntityID, domains: ["media_player"])
+                        sourceRow("Alarme", keyPath: \.alarmEntityID, domains: ["alarm_control_panel"])
+                        sourceRow("Météo", keyPath: \.weatherEntityID, domains: ["weather"])
+                        sourceRow("Température extérieure", keyPath: \.outdoorTemperatureEntityID, domains: ["sensor"])
+                        sourceRow("Température intérieure", keyPath: \.indoorTemperatureEntityID, domains: ["sensor"])
+                        sourceRow("Humidité", keyPath: \.humidityEntityID, domains: ["sensor"])
+                        sourceRow("Puissance", keyPath: \.currentPowerEntityID, domains: ["sensor"])
+                        sourceRow("Énergie du jour", keyPath: \.todayEnergyEntityID, domains: ["sensor"])
+                    }
+                    Section("Lumières suivies") {
+                        selectedEntities(preferences.includedLightIDs)
+                            .onDelete { remove($0, from: \.includedLightIDs) }
+                        Button("Ajouter une lumière", systemImage: "plus") {
+                            chooseEntity("Ajouter une lumière", domains: ["light"]) { add($0, to: \.includedLightIDs) }
                 }
                 if !preferences.excludedLightIDs.isEmpty {
                     Text("Exclues du groupe").font(.caption).foregroundStyle(.secondary)
@@ -92,13 +102,23 @@ struct HomeOverviewSettingsView: View {
                     }
                 }
             }
-            Section("Comportement") {
-                preferenceToggle("Afficher la caméra détectée", \.automaticallyFocusesDetectedCamera)
-                Picker("Mise en avant", selection: preferenceBinding(\.detectionHighlightSeconds)) {
-                    ForEach(HomeOverviewPreferences.allowedDetectionDurations, id: \.self) { Text("\($0) secondes").tag($0) }
+                }
+                .navigationTitle("Sources")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            NavigationLink("Comportement") {
+                Form {
+                    Section("Comportement") {
+                        preferenceToggle("Afficher la caméra détectée", \.automaticallyFocusesDetectedCamera)
+                        Picker("Mise en avant", selection: preferenceBinding(\.detectionHighlightSeconds)) {
+                            ForEach(HomeOverviewPreferences.allowedDetectionDurations, id: \.self) { Text("\($0) secondes").tag($0) }
                 }
                 preferenceToggle("Animations contextuelles", \.contextualAnimations)
                 preferenceToggle("Garage et portail", \.showsAdditionalOpenings)
+            }
+                }
+                .navigationTitle("Comportement")
+                .navigationBarTitleDisplayMode(.inline)
             }
             Section {
                 Button("Réinitialiser la configuration de l’Accueil", role: .destructive) { confirmsReset = true }
@@ -106,7 +126,6 @@ struct HomeOverviewSettingsView: View {
         }
         .navigationTitle("Accueil")
         .navigationBarTitleDisplayMode(.inline)
-        .environment(\.editMode, .constant(.active))
         .sheet(item: $sourceSelection) { selection in
             HomeEntityPicker(title: selection.title, domains: selection.domains, selection: selection.currentID) { id in selection.apply(id); sourceSelection = nil }
         }
@@ -249,3 +268,54 @@ private struct CameraAssociationEditor: View {
 }
 
 #Preview { NavigationStack { HomeOverviewSettingsView() }.environment(AppContainer()) }
+
+private struct HomeSlideshowSettingsView: View {
+    @Environment(AppContainer.self) private var container
+
+    @State private var displayedSlides: [HomeLivingSlide] = []
+    @State private var hasUnsavedOrder = false
+    @State private var saveError: String?
+
+    private var storedSlides: [HomeLivingSlide] { container.homeOverviewPreferences.preferences.orderedSlides }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Masquage automatique", isOn: visibility(\.automaticallyHidesInactiveSlides))
+            }
+            Section {
+                ForEach(displayedSlides) { slide in
+                    Toggle(slide.title, isOn: visibility(slide.visibilityKeyPath))
+                }
+                .onMove { source, destination in
+                    var proposed = displayedSlides
+                    proposed.move(fromOffsets: source, toOffset: destination)
+                    displayedSlides = proposed
+                    hasUnsavedOrder = true
+                    do {
+                        try container.homeOverviewPreferences.setSlideOrder(proposed)
+                        hasUnsavedOrder = false
+                    } catch { saveError = error.localizedDescription }
+                }
+            }
+        }
+        .onAppear { if !hasUnsavedOrder { displayedSlides = storedSlides } }
+        .onChange(of: storedSlides) { _, slides in
+            if !hasUnsavedOrder, displayedSlides != slides { displayedSlides = slides }
+        }
+        .alert("Impossible d’enregistrer l’ordre", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "Erreur inconnue") }
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { EditButton() } }
+        .navigationTitle("Slideshow")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func visibility(_ keyPath: WritableKeyPath<HomeOverviewPreferences, Bool>) -> Binding<Bool> {
+        Binding(get: { container.homeOverviewPreferences.preferences[keyPath: keyPath] }, set: { value in
+            var preferences = container.homeOverviewPreferences.preferences
+            preferences[keyPath: keyPath] = value
+            container.homeOverviewPreferences.preferences = preferences
+        })
+    }
+}

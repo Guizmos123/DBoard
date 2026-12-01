@@ -22,7 +22,47 @@ nonisolated struct HomeCameraAssociation: Codable, Equatable, Identifiable, Send
     }
 }
 
+nonisolated enum HomeLivingSlide: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case house, weather, energy, vehicle, calendar, media, camera, openings, problems
+    var id: Self { self }
+    var title: String {
+        switch self { case .house: "Maison"; case .weather: "Météo"; case .energy: "Énergie"; case .vehicle: "Voiture"; case .calendar: "Calendrier"; case .media: "Média"; case .camera: "Caméra"; case .openings: "Portail / Garage"; case .problems: "Problèmes" }
+    }
+    var visibilityKeyPath: WritableKeyPath<HomeOverviewPreferences, Bool> {
+        switch self {
+        case .house: \.showsSlideHouse
+        case .weather: \.showsSlideWeather
+        case .energy: \.showsSlideEnergy
+        case .vehicle: \.showsSlideVehicle
+        case .calendar: \.showsSlideCalendar
+        case .media: \.showsSlideMedia
+        case .camera: \.showsSlideCamera
+        case .openings: \.showsSlideOpenings
+        case .problems: \.showsSlideProblems
+        }
+    }
+}
+
 nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
+    // String identifiers allow unknown/new slides without losing older preferences.
+    var slideOrder: [String] = HomeLivingSlide.allCases.map(\.rawValue)
+    var orderedSlides: [HomeLivingSlide] {
+        var seen = Set<HomeLivingSlide>()
+        return (slideOrder.compactMap(HomeLivingSlide.init(rawValue:)) + HomeLivingSlide.allCases)
+            .filter { seen.insert($0).inserted }
+    }
+
+    var automaticallyHidesInactiveSlides = false
+    var showsSlideHouse = true
+    var showsSlideWeather = true
+    var showsSlideEnergy = false
+    var showsSlideVehicle = true
+    var showsSlideCalendar = true
+    var showsSlideMedia = false
+    var showsSlideCamera = false
+    var showsSlideOpenings = false
+    var showsSlideProblems = false
+
     var showsLights = true
     var showsOpenings = true
     var showsAlarm = true
@@ -88,6 +128,9 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case slideOrder, automaticallyHidesInactiveSlides
+        case showsSlideMedia, showsSlideCamera, showsSlideOpenings, showsSlideProblems
+        case showsSlideHouse, showsSlideWeather, showsSlideEnergy, showsSlideVehicle, showsSlideCalendar
         case showsLights, showsOpenings, showsAlarm, showsCameras, showsWeather
         case showsIndoorClimate, showsEnergy, lightsGroupID, doorsGroupID, windowsGroupID
         case artworkMediaPlayerEntityID, mediaPlayerEntityID, alarmEntityID, weatherEntityID, outdoorTemperatureEntityID, indoorTemperatureEntityID
@@ -107,6 +150,17 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         showsWeather = try values.decodeIfPresent(Bool.self, forKey: .showsWeather) ?? showsWeather
         showsIndoorClimate = try values.decodeIfPresent(Bool.self, forKey: .showsIndoorClimate) ?? showsIndoorClimate
         showsEnergy = try values.decodeIfPresent(Bool.self, forKey: .showsEnergy) ?? showsEnergy
+        automaticallyHidesInactiveSlides = try values.decodeIfPresent(Bool.self, forKey: .automaticallyHidesInactiveSlides) ?? false
+        slideOrder = try values.decodeIfPresent([String].self, forKey: .slideOrder) ?? slideOrder
+        showsSlideHouse = try values.decodeIfPresent(Bool.self, forKey: .showsSlideHouse) ?? true
+        showsSlideWeather = try values.decodeIfPresent(Bool.self, forKey: .showsSlideWeather) ?? showsWeather
+        showsSlideEnergy = try values.decodeIfPresent(Bool.self, forKey: .showsSlideEnergy) ?? showsEnergy
+        showsSlideVehicle = try values.decodeIfPresent(Bool.self, forKey: .showsSlideVehicle) ?? true
+        showsSlideCalendar = try values.decodeIfPresent(Bool.self, forKey: .showsSlideCalendar) ?? true
+        showsSlideMedia = try values.decodeIfPresent(Bool.self, forKey: .showsSlideMedia) ?? false
+        showsSlideCamera = try values.decodeIfPresent(Bool.self, forKey: .showsSlideCamera) ?? false
+        showsSlideOpenings = try values.decodeIfPresent(Bool.self, forKey: .showsSlideOpenings) ?? false
+        showsSlideProblems = try values.decodeIfPresent(Bool.self, forKey: .showsSlideProblems) ?? false
         lightsGroupID = try values.decodeIfPresent(String.self, forKey: .lightsGroupID) ?? lightsGroupID
         doorsGroupID = try values.decodeIfPresent(String.self, forKey: .doorsGroupID) ?? doorsGroupID
         windowsGroupID = try values.decodeIfPresent(String.self, forKey: .windowsGroupID) ?? windowsGroupID
@@ -150,6 +204,35 @@ final class HomeOverviewPreferencesStore {
             if migrated { persist() }
         } else {
             preferences = .defaults
+        }
+    }
+
+    enum OrderError: LocalizedError {
+        case invalid, persistence
+        var errorDescription: String? {
+            switch self {
+            case .invalid: "L’ordre proposé ne contient pas exactement toutes les cartes."
+            case .persistence: "L’ordre enregistré ne correspond pas au déplacement. Le nouvel ordre affiché n’a pas été confirmé comme sauvegardé."
+            }
+        }
+    }
+
+    func setSlideOrder(_ slides: [HomeLivingSlide]) throws {
+        guard slides.count == HomeLivingSlide.allCases.count,
+              Set(slides) == Set(HomeLivingSlide.allCases) else { throw OrderError.invalid }
+        var candidate = preferences
+        candidate.slideOrder = slides.map(\.rawValue)
+            + preferences.slideOrder.filter { HomeLivingSlide(rawValue: $0) == nil }
+        guard candidate.orderedSlides == slides else { throw OrderError.invalid }
+        let data = try JSONEncoder().encode(candidate)
+        // Avoid publishing a candidate that could not even be encoded.
+        guard try JSONDecoder().decode(HomeOverviewPreferences.self, from: data).orderedSlides == slides else {
+            throw OrderError.invalid
+        }
+        preferences = candidate // The existing didSet persists once.
+        guard let saved = defaults.data(forKey: Self.storageKey),
+              try JSONDecoder().decode(HomeOverviewPreferences.self, from: saved).orderedSlides == slides else {
+            throw OrderError.persistence
         }
     }
 

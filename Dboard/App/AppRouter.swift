@@ -58,16 +58,12 @@ final class AppRouter {
                 return
             }
         }
-        if selectedTab == .more && !layout.showsMoreTab {
-            goHome()
-            return
-        }
         guard let selectedPageID else {
             if selectedTab != .more || !layout.showsMoreTab { goHome() }
             return
         }
-        // An explicitly requested hidden page can be opened from More, but removing
-        // an active direct tab must never reopen it through the overflow destination.
+        // Hidden destinations are absent from both locations. A visible overflow page
+        // can become direct when fewer pages remain; selectPage preserves that selection.
         if case .page = selectedTab,
            (layout.directPages + layout.overflowPages).first(where: { $0.id == selectedPageID })?.isVisible != true {
             goHome()

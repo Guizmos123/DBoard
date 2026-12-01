@@ -108,6 +108,12 @@ final class DashboardPageStore {
                 vehicle.order = loadedPages.count
                 loadedPages.append(vehicle)
             }
+            // Add only the new destination after saved pages, retaining their visibility and order.
+            if !loadedPages.contains(where: { $0.id == DashboardPageKind.outlets.stableID }),
+               var outlets = DashboardPage.initialPages.first(where: { $0.kind == .outlets }) {
+                outlets.order = (loadedPages.map(\.order).max() ?? -1) + 1
+                loadedPages.append(outlets)
+            }
             guard Self.isValid(loadedPages) else {
                 loadError = .corruptedConfiguration
                 return
@@ -149,6 +155,23 @@ final class DashboardPageStore {
         try commit(candidate)
     }
 
+    /// Native collection edits supply the final ID order, not transient list offsets.
+    func setOrder(_ ids: [String]) throws {
+        guard ids.count == pages.count, Set(ids) == Set(pages.map(\.id)) else {
+            throw DashboardPageStoreError.pageNotFound
+        }
+        let byID = Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0) })
+        var candidate = ids.compactMap { byID[$0] }
+        if let home = candidate.firstIndex(where: \.isHome), home != 0 {
+            candidate.insert(candidate.remove(at: home), at: 0)
+        }
+        for index in candidate.indices { candidate[index].order = index }
+        guard candidate.map(\.id) == ids, Self.normalized(candidate).map(\.id) == ids else {
+            throw DashboardPageStoreError.protectedPage
+        }
+        try commit(candidate, verifyingOrder: true)
+    }
+
     func restoreDefaultOrder() throws {
         let restored = DashboardPage.initialPages.compactMap { initial in
             pages.first(where: { $0.id == initial.id })
@@ -158,16 +181,16 @@ final class DashboardPageStore {
         try commit(candidate)
     }
 
-    private func commit(_ candidate: [DashboardPage]) throws {
+    private func commit(_ candidate: [DashboardPage], verifyingOrder: Bool = false) throws {
         // Never overwrite an unreadable or unsupported user document with defaults.
         if let loadError { throw loadError }
         let normalized = Self.normalized(candidate)
-        do { try persist(normalized) } catch { throw DashboardPageStoreError.writeFailed }
+        do { try persist(normalized, verifyingOrder: verifyingOrder) } catch { throw DashboardPageStoreError.writeFailed }
         pages = normalized
         persistenceRevision += 1
     }
 
-    private func persist(_ pages: [DashboardPage]) throws {
+    private func persist(_ pages: [DashboardPage], verifyingOrder: Bool = false) throws {
         var document = storedDocument ?? ["version": DashboardPageConfiguration.currentVersion, "pages": [[String: Any]]()]
         var archivedPages = document["pages"] as? [[String: Any]] ?? []
         for page in pages {
@@ -185,6 +208,16 @@ final class DashboardPageStore {
         let data = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
         try fileManager.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
+        if verifyingOrder {
+            let savedData = try Data(contentsOf: fileURL)
+            guard let saved = try JSONSerialization.jsonObject(with: savedData) as? [String: Any],
+                  let savedPages = saved["pages"] as? [[String: Any]] else { throw DashboardPageStoreError.writeFailed }
+            let currentIDs = Set(pages.map(\.id))
+            let savedIDs = savedPages.filter { ($0["id"] as? String).map(currentIDs.contains) == true }
+                .sorted { ($0["order"] as? Int ?? Int.max) < ($1["order"] as? Int ?? Int.max) }
+                .compactMap { $0["id"] as? String }
+            guard savedIDs == pages.map(\.id) else { throw DashboardPageStoreError.writeFailed }
+        }
         storedDocument = document
     }
 

@@ -37,8 +37,6 @@ struct NotificationsSettingsView: View {
                 if settings.isRequesting { ProgressView("Demande en cours…") }
             } header: {
                 Text("Autorisations iOS")
-            } footer: {
-                Text("Dboard ne reçoit pas de notifications push. L’autorisation demandée concerne uniquement le badge de l’icône ; le Centre d’activité fonctionne sans elle.")
             }
 
             Section {
@@ -60,8 +58,6 @@ struct NotificationsSettingsView: View {
                 }
             } header: {
                 Text("Icône de l’application")
-            } footer: {
-                Text("Même compteur que la cloche : catégories incluses, activités actives ou non consultées selon vos réglages. L’affichage sur l’icône est indépendant de celui de la cloche. Actualisé pendant l’utilisation et au retour dans Dboard ; aucune mise à jour en temps réel n’est garantie lorsque l’app est fermée.")
             }
             if let message = settings.message {
                 Section {

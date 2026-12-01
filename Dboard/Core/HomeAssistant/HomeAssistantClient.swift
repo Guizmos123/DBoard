@@ -306,6 +306,27 @@ final class HomeAssistantClientModel: HomeAssistantClient, HAEntityCommanding {
         try await performCommand(type: type, payload: payload, timeout: timeout, eventHandler: eventHandler)
     }
 
+    /// Dedicated ZHA permit subscription; never also sends the zha.permit service.
+    func subscribeZHAPermit(eventHandler: @escaping WebSocketMessageRouter.EventHandler) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else {
+            throw HARouterError.noSession
+        }
+        return try await messageRouter.requestFiltered(
+            type: "zha/devices/permit", payload: ["duration": .number(120)],
+            transport: transport, session: session, timeout: .seconds(10),
+            cleanupFailedSubscription: true, eventHandler: eventHandler)
+    }
+
+    /// Page-scoped config entries, with server cleanup even if acknowledgement fails.
+    func subscribeConfigEntries(eventHandler: @escaping WebSocketMessageRouter.EventHandler) async throws -> HACommandResponse {
+        guard state == .connected, let transport = activeTransport, let session = currentSessionID else {
+            throw HARouterError.noSession
+        }
+        return try await messageRouter.requestFiltered(
+            type: "config_entries/subscribe", transport: transport, session: session,
+            timeout: .seconds(10), cleanupFailedSubscription: true, eventHandler: eventHandler)
+    }
+
     func subscribeFiltered(
         type: String, payload: [String: JSONValue], timeout: Duration,
         filter: @escaping WebSocketMessageRouter.ValueFilter,

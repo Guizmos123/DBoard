@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeCameraSheetVideo: View {
     let entityID: String?
     let playback: HomeCameraPlaybackSession
+    var aspectRatio: CGFloat = 16.0 / 9.0
 
     var body: some View {
         ZStack {
@@ -11,13 +12,13 @@ struct HomeCameraSheetVideo: View {
                 contentMode: .fit, showsBackground: false)
             if let coordinator = playback.coordinator {
                 NativeHLSVideoView(coordinator: coordinator, request: nil, isVisible: true,
-                    aspectRatio: 16.0 / 9.0, fillsFrame: false, managesPlayback: false,
+                    aspectRatio: aspectRatio, fillsFrame: false, managesPlayback: false,
                     rendersVideo: !playback.fullScreenOwnsRendering, showsStatus: false, transparentBackground: true)
                     .opacity(coordinator.state == .playing ? 1 : 0)
                     .allowsHitTesting(false)
             }
         }
-        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .aspectRatio(aspectRatio, contentMode: .fit)
         .overlay(alignment: .topTrailing) {
             if let coordinator = playback.coordinator, coordinator.state == .playing, coordinator.player != nil {
                 Button {
