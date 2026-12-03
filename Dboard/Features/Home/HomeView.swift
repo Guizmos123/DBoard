@@ -127,11 +127,20 @@ struct HomeView: View {
         .onChange(of: router.selectedTab) { _, _ in
             router.rootSelectionChanged(in: container.pageStore.navigationLayout)
         }
+        #if DEBUG
+        .onChange(of: router.isPresentingSettings) { _, shown in traceNativeMove("settings sheet=\(shown)") }
+        #endif
         .onChange(of: container.pageStore.pages) { previousPages, _ in
+            #if DEBUG
+            traceNativeMove("home pages changed direct=\(container.pageStore.navigationLayout.directPages.map(\.id)) tab=\(router.selectedTab) sheet=\(router.isPresentingSettings) reconcile begins")
+            #endif
             router.reconcile(
                 with: container.pageStore.navigationLayout,
                 previousLayout: DashboardNavigationLayout(pages: previousPages)
             )
+            #if DEBUG
+            traceNativeMove("home reconcile ended tab=\(router.selectedTab) sheet=\(router.isPresentingSettings)")
+            #endif
         }
         .onChange(of: statusInputs.lights) { _, input in tabStatus.refreshLights(input) }
         .onChange(of: statusInputs.security) { _, input in tabStatus.refreshSecurity(input) }

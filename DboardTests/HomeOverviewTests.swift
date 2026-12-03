@@ -4,6 +4,42 @@ import Testing
 
 @MainActor
 struct HomeOverviewTests {
+    @Test func outletAssociationsAreBackwardCompatibleDeduplicatedAndPersistent() throws {
+        let legacy = try JSONDecoder().decode(HomeOverviewPreferences.self, from: Data("{\"lightsGroupID\":\"group.legacy\"}".utf8))
+        #expect(legacy.selectedOutletIDs.isEmpty)
+        #expect(legacy.lightsGroupID == "group.legacy")
+        var preferences = legacy
+        preferences.selectedOutletIDs = ["switch.coffee", "switch.coffee", "switch.desk", "light.wrong", "switch."]
+        #expect(preferences.configuredOutletIDs == ["switch.coffee", "switch.desk"])
+        let restored = try JSONDecoder().decode(HomeOverviewPreferences.self, from: JSONEncoder().encode(preferences))
+        #expect(restored.configuredOutletIDs == preferences.configuredOutletIDs)
+        #expect(restored.lightsGroupID == "group.legacy")
+    }
+
+    @Test func displayResetPreservesEverySourceAndOutletAssociation() throws {
+        let suite = "SourcesResetTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HomeOverviewPreferencesStore(defaults: defaults)
+        var preferences = store.preferences
+        preferences.selectedOutletIDs = ["switch.coffee", "switch.absent"]
+        preferences.lightsGroupID = "group.custom"
+        preferences.includedLightIDs = ["light.custom"]
+        preferences.mediaPlayerEntityID = "media_player.control"
+        preferences.artworkMediaPlayerEntityID = "media_player.artwork"
+        preferences.cameraAssociations = [.init(name: "Custom", motionEntityID: "binary_sensor.custom", cameraEntityID: "camera.custom", priority: 2)]
+        preferences.defaultCameraID = "camera.custom"
+        preferences.automaticallyFocusesDetectedCamera = false
+        preferences.detectionHighlightSeconds = 60
+        store.preferences = preferences
+        store.preferences.showsEnergy = true
+        store.preferences.showsSlideMedia = true
+        store.resetDisplayPreferences()
+        let reloaded = HomeOverviewPreferencesStore(defaults: defaults).preferences
+        #expect(reloaded == preferences)
+        #expect(reloaded.configuredOutletIDs == ["switch.coffee", "switch.absent"])
+    }
+
     @Test func lightGroupCountsMembersWithoutInventingUnavailableValues() {
         let store = HomeOverviewStore()
         let entities = dictionary([

@@ -85,6 +85,13 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     var todayEnergyEntityID = "sensor.ecu_today_energy"
     var showsAdditionalOpenings = true
     var additionalOpeningIDs = ["binary_sensor.garage_usl", "binary_sensor.portail_usl", "binary_sensor.garage"]
+    var selectedOutletIDs: [String] = []
+    var configuredOutletIDs: [String] {
+        var seen = Set<String>()
+        return selectedOutletIDs.filter {
+            $0.hasPrefix("switch.") && HAOperationalEntityScope.isValidEntityID($0) && seen.insert($0).inserted
+        }
+    }
     var includedLightIDs: [String] = []
     var excludedLightIDs: [String] = []
     var includedDoorIDs: [String] = []
@@ -136,6 +143,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         case artworkMediaPlayerEntityID, mediaPlayerEntityID, alarmEntityID, weatherEntityID, outdoorTemperatureEntityID, indoorTemperatureEntityID
         case humidityEntityID, currentPowerEntityID, todayEnergyEntityID, showsAdditionalOpenings
         case additionalOpeningIDs, cameraAssociations, defaultCameraID
+        case selectedOutletIDs
         case includedLightIDs, excludedLightIDs, includedDoorIDs, includedWindowIDs
         case automaticallyFocusesDetectedCamera, detectionHighlightSeconds, contextualAnimations
     }
@@ -175,6 +183,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         todayEnergyEntityID = try values.decodeIfPresent(String.self, forKey: .todayEnergyEntityID) ?? todayEnergyEntityID
         showsAdditionalOpenings = try values.decodeIfPresent(Bool.self, forKey: .showsAdditionalOpenings) ?? showsAdditionalOpenings
         additionalOpeningIDs = try values.decodeIfPresent([String].self, forKey: .additionalOpeningIDs) ?? additionalOpeningIDs
+        selectedOutletIDs = try values.decodeIfPresent([String].self, forKey: .selectedOutletIDs) ?? []
         includedLightIDs = try values.decodeIfPresent([String].self, forKey: .includedLightIDs) ?? includedLightIDs
         excludedLightIDs = try values.decodeIfPresent([String].self, forKey: .excludedLightIDs) ?? excludedLightIDs
         includedDoorIDs = try values.decodeIfPresent([String].self, forKey: .includedDoorIDs) ?? includedDoorIDs
@@ -234,6 +243,21 @@ final class HomeOverviewPreferencesStore {
               try JSONDecoder().decode(HomeOverviewPreferences.self, from: saved).orderedSlides == slides else {
             throw OrderError.persistence
         }
+    }
+
+    func resetDisplayPreferences() {
+        var copy = preferences
+        let defaults = HomeOverviewPreferences.defaults
+        let flags: [WritableKeyPath<HomeOverviewPreferences, Bool>] = [
+            \.automaticallyHidesInactiveSlides, \.showsSlideHouse, \.showsSlideWeather,
+            \.showsSlideEnergy, \.showsSlideVehicle, \.showsSlideCalendar, \.showsSlideMedia,
+            \.showsSlideCamera, \.showsSlideOpenings, \.showsSlideProblems, \.showsLights,
+            \.showsOpenings, \.showsAlarm, \.showsCameras, \.showsWeather, \.showsIndoorClimate,
+            \.showsEnergy, \.showsAdditionalOpenings, \.contextualAnimations
+        ]
+        for flag in flags { copy[keyPath: flag] = defaults[keyPath: flag] }
+        copy.slideOrder = defaults.slideOrder
+        preferences = copy
     }
 
     func reset() { preferences = .defaults }

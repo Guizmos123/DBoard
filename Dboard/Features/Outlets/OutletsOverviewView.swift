@@ -1,14 +1,9 @@
 import SwiftUI
 
-/// Discovery reads only the synchronized switch domain, on metadata changes.
+/// Explicit associations survive missing or temporarily unavailable HA entities.
 struct OutletsOverviewView: View {
     @Environment(AppContainer.self) private var container
-    @State private var outletIDs: [String] = []
-
-    private struct Discovery: Equatable {
-        let metadata: Int
-        let registry: Int
-    }
+    private var outletIDs: [String] { container.homeOverviewPreferences.preferences.configuredOutletIDs }
 
     var body: some View {
         List {
@@ -19,13 +14,9 @@ struct OutletsOverviewView: View {
                 }
             }
             Section {
-                if outletIDs.isEmpty && container.entityStore.syncState != .synchronized {
-                    ContentUnavailableView("Prises indisponibles", systemImage: "powerplug",
-                        description: Text(synchronizationLabel))
-                        .listRowBackground(Color.clear)
-                } else if outletIDs.isEmpty {
-                    ContentUnavailableView("Aucune prise identifiable", systemImage: "powerplug",
-                        description: Text("Les prises doivent être identifiées comme telles par Home Assistant parmi les entités suivies par DBoard."))
+                if outletIDs.isEmpty {
+                    ContentUnavailableView("Aucune prise configurée", systemImage: "powerplug",
+                        description: Text("Ajoutez vos prises dans Paramètres > Sources & entités > Prises."))
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(outletIDs, id: \.self) { id in
@@ -45,18 +36,7 @@ struct OutletsOverviewView: View {
         .listRowSpacing(0)
         .scrollContentBackground(.hidden)
         .contentMargins(.vertical, 16, for: .scrollContent)
-        .task(id: Discovery(metadata: container.entityStore.metadataRevision, registry: container.entityCatalog.revision)) {
-            // No discovery or sorting during row layout or ordinary ON/OFF updates.
-            let catalog = container.entityCatalog.entriesByID
-            let ids = container.entityStore.entities(in: "switch")
-                .filter { entity in
-                    entity.attributes["device_class"]?.stringValue == "outlet"
-                        && catalog[entity.entityID]?.disabled != true
-                        && catalog[entity.entityID]?.hidden != true
-                }
-                .map(\.entityID).sorted()
-            if ids != outletIDs { outletIDs = ids }
-        }
+
     }
 
     private var synchronizationLabel: String {
@@ -79,7 +59,8 @@ private struct OutletCard: View {
     private var canControl: Bool {
         container.entityStore.syncState == .synchronized
             && container.homeAssistantClient.state == .connected
-            && entity?.attributes["device_class"]?.stringValue == "outlet"
+            && container.homeOverviewPreferences.preferences.configuredOutletIDs.contains(entityID)
+            && entity?.domain == "switch" && entity?.availability == .available
             && ["on", "off"].contains(entity?.state ?? "") && !busy
     }
 
@@ -135,7 +116,8 @@ private struct OutletCard: View {
             // Revalidate the latest source at invocation; no optimistic state is stored.
             guard container.entityStore.syncState == .synchronized,
                   container.homeAssistantClient.state == .connected,
-                  let current = entity, current.attributes["device_class"]?.stringValue == "outlet",
+                  let current = entity, current.domain == "switch", current.availability == .available,
+                  container.homeOverviewPreferences.preferences.configuredOutletIDs.contains(entityID),
                   ["on", "off"].contains(current.state),
                   !container.commandClient.isInProgress(entityID: entityID) else { return }
             let command: HACommand = current.state == "on"

@@ -5,6 +5,23 @@ import Testing
 
 @MainActor
 struct HACommandClientTests {
+    @Test func switchCommandsDoNotRequireOutletDeviceClass() async {
+        let variants: [[String: JSONValue]] = [[:], ["device_class": .string("outlet")]]
+        for attributes in variants {
+            let id = "switch.configured_plug"
+            let (client, transport, store) = makeClient(entity: HAEntity(entityID: id, state: "off", attributes: attributes))
+            transport.onSend = { store.apply(.init(changed: [id: HAEntityChange(state: "on")])) }
+            _ = await client.execute(.switchTurnOn(entityID: id))
+            #expect(transport.payloads.count == 1)
+            #expect(transport.payloads.first?["domain"] == .string("switch"))
+            #expect(transport.payloads.first?["service"] == .string("turn_on"))
+            transport.onSend = { store.apply(.init(changed: [id: HAEntityChange(state: "off")])) }
+            _ = await client.execute(.switchTurnOff(entityID: id))
+            #expect(transport.payloads.count == 2)
+            #expect(transport.payloads.last?["service"] == .string("turn_off"))
+        }
+    }
+
     @Test func encodesCallServiceAndSupportedLightParameters() async throws {
         let (client, transport, _) = makeClient(entity: light())
         let result = await client.execute(.lightTurnOn(

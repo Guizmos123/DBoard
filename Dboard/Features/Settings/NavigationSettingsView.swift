@@ -4,6 +4,9 @@ struct NavigationSettingsView: View {
     @Environment(AppContainer.self) private var container
     @Environment(AppRouter.self) private var router
     @Environment(\.colorScheme) private var colorScheme
+    #if DEBUG
+    @Environment(\.editMode) private var diagnosticEditMode
+    #endif
     @State private var displayedError: String?
     @State private var displayedIDs: [String] = []
     @State private var hasUnsavedOrder = false
@@ -42,8 +45,23 @@ struct NavigationSettingsView: View {
                 }
             }
         }
-        .onAppear { if !hasUnsavedOrder { displayedIDs = storedIDs } }
+        .onAppear {
+            #if DEBUG
+            traceNativeMove("pages appear before=\(displayedIDs) stored=\(storedIDs) dirty=\(hasUnsavedOrder)")
+            #endif
+            if !hasUnsavedOrder { displayedIDs = storedIDs }
+        }
+        #if DEBUG
+        .onDisappear { traceNativeMove("pages disappear") }
+        .onChange(of: displayedIDs) { _, ids in traceNativeMove("pages list data=\(ids)") }
+        .onChange(of: diagnosticEditMode?.wrappedValue) { _, mode in
+            traceNativeMove("pages editMode=\(String(describing: mode))")
+        }
+        #endif
         .onChange(of: storedIDs) { _, ids in
+            #if DEBUG
+            traceNativeMove("pages storedIDs changed=\(ids) displayed=\(displayedIDs) dirty=\(hasUnsavedOrder)")
+            #endif
             if !hasUnsavedOrder, displayedIDs != ids { displayedIDs = ids }
         }
         .navigationTitle("Navigation")
@@ -91,10 +109,21 @@ struct NavigationSettingsView: View {
     private var storedIDs: [String] { container.pageStore.orderedPages.map(\.id) }
 
     private func movePages(from source: IndexSet, to destination: Int) {
+        #if DEBUG
+        traceNativeMove("pages callback source=\(Array(source)) destination=\(destination) before=\(displayedIDs) editMode=\(String(describing: diagnosticEditMode?.wrappedValue))")
+        #endif
         guard source.allSatisfy(displayedIDs.indices.contains), !source.contains(0),
-              (0...displayedIDs.count).contains(destination) else { return }
+              (0...displayedIDs.count).contains(destination) else {
+            #if DEBUG
+            traceNativeMove("pages guard rejected")
+            #endif
+            return
+        }
         var proposed = displayedIDs
         proposed.move(fromOffsets: source, toOffset: max(1, destination))
+        #if DEBUG
+        traceNativeMove("pages proposed=\(proposed)")
+        #endif
         displayedIDs = proposed
         hasUnsavedOrder = true
         if perform({ try container.pageStore.setOrder(proposed) }) {
@@ -110,9 +139,18 @@ struct NavigationSettingsView: View {
         let previousLayout = container.pageStore.navigationLayout
         do {
             try action()
+            #if DEBUG
+            traceNativeMove("settings action accepted stored=\(storedIDs) revision=\(container.pageStore.persistenceRevision) reconcile begins")
+            #endif
             router.reconcile(with: container.pageStore.navigationLayout, previousLayout: previousLayout)
+            #if DEBUG
+            traceNativeMove("settings reconcile ended tab=\(router.selectedTab) sheet=\(router.isPresentingSettings)")
+            #endif
             return true
         } catch {
+            #if DEBUG
+            traceNativeMove("settings action failed: \(error.localizedDescription)")
+            #endif
             displayedError = error.localizedDescription
             return false
         }
@@ -132,3 +170,11 @@ struct NavigationSettingsView: View {
     NavigationStack { NavigationSettingsView() }
         .environment(AppContainer()).environment(AppRouter()).preferredColorScheme(.dark)
 }
+
+#if DEBUG
+@MainActor
+func traceNativeMove(_ message: @autoclosure () -> String) {
+    guard ProcessInfo.processInfo.arguments.contains("-DboardNativeMoveAudit") else { return }
+    print("[NativeMove] \(ProcessInfo.processInfo.systemUptime) \(message())")
+}
+#endif

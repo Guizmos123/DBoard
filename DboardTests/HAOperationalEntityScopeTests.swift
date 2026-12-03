@@ -6,6 +6,33 @@ import Testing
 
 @MainActor
 struct HAOperationalEntityScopeTests {
+    @Test func outletPreferencesRefreshTheExistingScopeWithoutSwitchDomainExpansion() async throws {
+        let suite = "OutletScopeTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = HomeOverviewPreferencesStore(defaults: defaults)
+        let client = ScopeCommandClient(support: .server)
+        client.states = ["switch.coffee": full("switch.coffee", "unavailable"),
+                         "switch.unselected": full("switch.unselected", "on"),
+                         "switch.lampe_led": full("switch.lampe_led", "off")]
+        let store = HAEntityStore()
+        let coordinator = EntitySyncCoordinator(client: client, store: store, catalog: EntityCatalog(), scope: {
+            HAOperationalEntityScope.configured(preferences: preferences.preferences, pages: [])
+        })
+        coordinator.start()
+        defer { coordinator.stop() }
+        try await eventually { store.syncState == .synchronized }
+        #expect(store.entity(id: "switch.coffee") == nil)
+        preferences.preferences.selectedOutletIDs = ["switch.coffee", "switch.coffee"]
+        try await eventually { store.entity(id: "switch.coffee")?.state == "unavailable" }
+        #expect(preferences.preferences.configuredOutletIDs == ["switch.coffee"])
+        #expect(!coordinator.filter.resolvedScope!.domains.contains("switch"))
+        #expect(store.entity(id: "switch.unselected") == nil)
+        preferences.preferences.selectedOutletIDs = []
+        try await eventually { store.entity(id: "switch.coffee") == nil }
+        #expect(store.entity(id: "switch.lampe_led") != nil) // Still required by Lights.
+    }
+
     @Test func configuredScopeIncludesIndirectFixedSourcesAndOnlyActivityDomains() {
         var preferences = HomeOverviewPreferences.defaults
         preferences.weatherEntityID = "weather.ozan"

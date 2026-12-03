@@ -5,8 +5,8 @@ import Testing
 @MainActor
 struct SettingsNavigationTests {
     @Test func menuContainsOnlyImplementedDestinations() {
-        #expect(SettingsMenu.homeAssistant == [.connection, .entities])
-        #expect(SettingsMenu.application == [.home, .activity, .navigation, .appearance])
+        #expect(SettingsMenu.homeAssistant == [.connection, .entities, .integrations, .zigbee])
+        #expect(SettingsMenu.application == [.sources, .home, .activity, .navigation, .appearance])
         #expect(SettingsMenu.about == [.about])
         #expect(SettingsMenu.allVisibleDestinations == SettingsDestination.allCases)
     }
