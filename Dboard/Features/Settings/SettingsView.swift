@@ -15,7 +15,7 @@ nonisolated enum SettingsDestination: String, CaseIterable, Hashable, Sendable {
 
 nonisolated enum SettingsMenu {
     static let homeAssistant: [SettingsDestination] = [.connection, .entities, .integrations, .zigbee]
-    static let application: [SettingsDestination] = [.sources, .home, .activity, .navigation, .appearance]
+    static let application: [SettingsDestination] = [.home, .appearance, .navigation, .activity, .sources]
     static let about: [SettingsDestination] = [.about]
     static let allVisibleDestinations = homeAssistant + application + about
 }
@@ -51,31 +51,35 @@ struct SettingsView: View {
                 }
 
                 Section("Application") {
-                    SettingsNavigationRow(destination: .sources, icon: .system("point.3.connected.trianglepath.dotted"),
-                        title: "Sources & entités", detail: "Associations Home Assistant")
                     SettingsNavigationRow(
                         destination: .home,
                         icon: .system("house.fill"),
                         title: "Accueil",
-                        detail: "Présentation et comportement"
-                    )
-                    SettingsNavigationRow(
-                        destination: .activity,
-                        icon: .system("bell.badge.fill"),
-                        title: "Notifications",
-                        detail: "Autorisations, badges et activité"
-                    )
-                    SettingsNavigationRow(
-                        destination: .navigation,
-                        icon: .system("rectangle.3.group"),
-                        title: "Navigation",
-                        detail: "\(container.pageStore.visiblePages.count) pages visibles"
+                        detail: nil
                     )
                     SettingsNavigationRow(
                         destination: .appearance,
                         icon: .system("circle.lefthalf.filled"),
                         title: "Apparence",
-                        detail: container.themeManager.theme.title
+                        detail: nil
+                    )
+                    SettingsNavigationRow(
+                        destination: .navigation,
+                        icon: .system("rectangle.3.group"),
+                        title: "Navigation",
+                        detail: nil
+                    )
+                    SettingsNavigationRow(
+                        destination: .activity,
+                        icon: .system("bell.badge.fill"),
+                        title: "Notifications",
+                        detail: nil
+                    )
+                    SettingsNavigationRow(
+                        destination: .sources,
+                        icon: .system("point.3.connected.trianglepath.dotted"),
+                        title: "Sources & entités",
+                        detail: nil
                     )
                 }
 

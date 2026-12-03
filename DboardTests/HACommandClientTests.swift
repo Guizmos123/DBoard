@@ -189,6 +189,51 @@ struct HACommandClientTests {
         #expect(dismissPayload["service_data"]?.objectValue?["notification_id"] == .string("door"))
     }
 
+    @Test(arguments: [true, false])
+    func skippingAnUpdateRequiresTheExpectedSkippedVersion(confirmed: Bool) async throws {
+        let id = "update.core"
+        let entity = HAEntity(entityID: id, state: "on", attributes: ["latest_version": .string("2")])
+        let (client, transport, store) = makeClient(entity: entity)
+        transport.onSend = {
+            store.apply(.init(changed: [id: .init(state: "off", attributes: [
+                "skipped_version": .string(confirmed ? "2" : "1")
+            ])]))
+        }
+
+        let result = await client.execute(.updateSkip(entityID: id, version: "2"))
+        let payload = try #require(transport.payloads.first)
+        #expect(payload["domain"] == .string("update"))
+        #expect(payload["service"] == .string("skip"))
+        #expect(payload["service_data"] == .object(["entity_id": .string(id)]))
+        switch result {
+        case .confirmed: #expect(confirmed)
+        case .uncertain: #expect(!confirmed)
+        default: Issue.record("Résultat inattendu : \(result)")
+        }
+    }
+
+    @Test func cannotSkipAnAutomaticallyUpdatedEntityOrADifferentVersion() async {
+        let id = "update.core"
+        for autoUpdate in [true, false] {
+            let entity = HAEntity(entityID: id, state: "on", attributes: [
+                "latest_version": .string("2"), "auto_update": .bool(autoUpdate)
+            ])
+            let (client, transport, _) = makeClient(entity: entity)
+            let result = await client.execute(.updateSkip(entityID: id, version: autoUpdate ? "2" : "1"))
+            #expect(transport.payloads.isEmpty)
+            if case .failed = result {} else { Issue.record("Une version non éligible a été acceptée") }
+        }
+    }
+
+    @Test func mediaPresentationExpandsOnlyForPlayingOrPausedControlPlayer() {
+        let id = "media_player.control"
+        for state in ["playing", "paused", "idle", "off", "standby", "unknown", "unavailable", "buffering"] {
+            let entity = HAEntity(entityID: id, state: state, attributes: [:])
+            #expect(HAAppleTVSnapshot(entity: entity, selectedEntityID: id).opensExpanded == ["playing", "paused"].contains(state))
+            #expect(!HAAppleTVSnapshot(entity: entity, selectedEntityID: "media_player.artwork").opensExpanded)
+        }
+    }
+
     @Test func updateBackupIsOmittedOrRejectedAccordingToCapabilities() async {
         let update = HAEntity(entityID: "update.core", state: "on", attributes: ["supported_features": .number(0)])
         let (client, transport, _) = makeClient(entity: update)

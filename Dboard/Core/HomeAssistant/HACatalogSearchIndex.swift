@@ -126,4 +126,5 @@ actor HACatalogSearchIndex {
 nonisolated struct CatalogSearchTaskID: Hashable, Sendable {
     let request: HACatalogSearchRequest
     let revision: Int
+    var metadataRevision: Int? = nil
 }

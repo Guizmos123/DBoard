@@ -25,6 +25,20 @@ struct HAEntity: Identifiable, Equatable, Sendable {
     nonisolated var availability: HAEntityAvailability {
         switch state { case "unknown": .unknown; case "unavailable": .unavailable; default: .available }
     }
+
+    // Home Assistant supports skip on manually updated entities offering a version.
+    nonisolated var skippableUpdateVersion: String? {
+        guard domain == "update", state == "on",
+              attributes["auto_update"]?.boolValue != true,
+              attributes["in_progress"]?.boolValue != true,
+              let version = attributes["latest_version"]?.stringValue, !version.isEmpty,
+              attributes["installed_version"]?.stringValue != version,
+              attributes["skipped_version"]?.stringValue != version else { return nil }
+        switch attributes["in_progress"] {
+        case nil, .null, .bool(false): return version
+        default: return nil
+        }
+    }
 }
 
 enum HAISO8601 {

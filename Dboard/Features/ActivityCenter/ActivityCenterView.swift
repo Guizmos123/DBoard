@@ -51,7 +51,7 @@ struct ActivityCenterView: View {
                 .scrollContentBackground(.hidden)
             }
             .navigationDestination(for: ActivityIdentifier.self) { id in
-                ActivityDetailView(store: store, id: id, pendingUpdates: pendingUpdates, installUpdate: installUpdate)
+                ActivityDetailView(store: store, id: id, pendingUpdates: pendingUpdates, requestUpdate: requestUpdate)
             }
         }
         .presentationDetents([.medium, .large], selection: $selectedDetent)
@@ -185,7 +185,7 @@ struct ActivityCenterView: View {
         }
     }
 
-    private func installUpdate(_ command: HACommand) -> Bool {
+    private func requestUpdate(_ command: HACommand) -> Bool {
         let entityID = command.entityID
         let entity = container.entityStore.entity(id: entityID)
         guard !pendingUpdates.contains(entityID),
@@ -194,7 +194,11 @@ struct ActivityCenterView: View {
             return false
         }
         pendingUpdates.insert(entityID)
-        updateMessages[entityID] = "Installation demandée…"
+        if case .updateSkip = command {
+            updateMessages[entityID] = "Demande en cours pour ignorer la mise à jour…"
+        } else {
+            updateMessages[entityID] = "Installation demandée…"
+        }
         // Owned by the activity list so returning from the detail does not lose the result.
         Task { @MainActor in
             let result = await container.commandClient.execute(command)
@@ -268,9 +272,6 @@ private struct ActivityRow: View {
                 }
             }
             Spacer(minLength: 6)
-            if item.id != MailboxActivity.id {
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-            }
         }
         .padding(.vertical, 11)
         .contentShape(.rect)
@@ -331,7 +332,7 @@ private struct ActivityDetailView: View {
     let store: ActivityCenterStore
     let id: ActivityIdentifier
     let pendingUpdates: Set<String>
-    let installUpdate: (HACommand) -> Bool
+    let requestUpdate: (HACommand) -> Bool
     @State private var confirmation: ActivityActionConfirmation?
     @State private var actionMessage: String?
 
@@ -368,8 +369,10 @@ private struct ActivityDetailView: View {
             if let confirmation {
                 switch confirmation {
                 case let .install(entityID, supportsBackup):
-                    Button("Installer") { requestInstallation(.updateInstall(entityID: entityID, backup: nil)) }
-                    if supportsBackup { Button("Installer avec sauvegarde") { requestInstallation(.updateInstall(entityID: entityID, backup: true)) } }
+                    Button("Installer") { submitUpdate(.updateInstall(entityID: entityID, backup: nil)) }
+                    if supportsBackup { Button("Installer avec sauvegarde") { submitUpdate(.updateInstall(entityID: entityID, backup: true)) } }
+                case let .skip(entityID, version):
+                    Button("Ignorer") { submitUpdate(.updateSkip(entityID: entityID, version: version)) }
                 case let .dismiss(notificationID):
                     Button("Acquitter", role: .destructive) { perform(.dismissPersistentNotification(notificationID: notificationID)) }
                 }
@@ -386,10 +389,19 @@ private struct ActivityDetailView: View {
             let entity = container.entityStore.entity(id: entityID)
             let inProgress = entity?.state == "in_progress" || entity?.attributes["in_progress"]?.boolValue == true
             let supportsBackup = ((entity?.attributes["supported_features"]?.intValue ?? 0) & 8) != 0
+            let busy = pendingUpdates.contains(entityID) || container.commandClient.isInProgress(entityID: entityID)
             Section("Action") {
                 Button(inProgress ? "Installation en cours…" : "Installer", systemImage: "arrow.down.circle.fill") {
                     confirmation = .install(entityID: entityID, supportsBackup: supportsBackup)
-                }.disabled(entity == nil || entity?.availability != .available || inProgress || pendingUpdates.contains(entityID) || container.commandClient.isInProgress(entityID: entityID))
+                }.disabled(entity == nil || entity?.availability != .available || inProgress || busy)
+                if let version = entity?.skippableUpdateVersion {
+                    Button("Ignorer", systemImage: "forward.end") {
+                        confirmation = .skip(entityID: entityID, version: version)
+                    }
+                    .foregroundStyle(.secondary)
+                    .disabled(busy || container.entityStore.syncState != .synchronized
+                        || container.homeAssistantClient.state != .connected)
+                }
                 Text("Home Assistant peut interrompre ou redémarrer l’équipement pendant l’installation.").font(.footnote).foregroundStyle(.secondary)
             }
         } else if item.category == .alert,
@@ -403,9 +415,9 @@ private struct ActivityDetailView: View {
         }
     }
 
-    private func requestInstallation(_ command: HACommand) {
+    private func submitUpdate(_ command: HACommand) {
         confirmation = nil
-        guard installUpdate(command) else {
+        guard requestUpdate(command) else {
             actionMessage = "Une installation ou une commande est déjà en cours."
             return
         }
@@ -428,9 +440,10 @@ private struct ActivityDetailView: View {
 
 private enum ActivityActionConfirmation {
     case install(entityID: String, supportsBackup: Bool)
+    case skip(entityID: String, version: String)
     case dismiss(notificationID: String)
-    var title: String { switch self { case .install: "Installer cette mise à jour ?"; case .dismiss: "Acquitter cette notification ?" } }
-    var message: String { switch self { case .install: "L’équipement peut être interrompu ou redémarré."; case .dismiss: "La notification sera supprimée sur Home Assistant uniquement après confirmation." } }
+    var title: String { switch self { case .install: "Installer cette mise à jour ?"; case .skip: "Ignorer cette mise à jour ?"; case .dismiss: "Acquitter cette notification ?" } }
+    var message: String { switch self { case .install: "L’équipement peut être interrompu ou redémarré."; case let .skip(_, version): "La version \(version) sera ignorée dans Home Assistant."; case .dismiss: "La notification sera supprimée sur Home Assistant uniquement après confirmation." } }
 }
 
 

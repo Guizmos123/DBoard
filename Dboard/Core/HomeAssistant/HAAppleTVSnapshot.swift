@@ -10,6 +10,7 @@ nonisolated struct HAAppleTVSnapshot {
     }
     var fallbackSymbol: String { selectedEntityID == Self.entityID ? "apple.logo" : "play.rectangle.fill" }
     var isAvailable: Bool { entity?.entityID == selectedEntityID && entity?.availability == .available }
+    var opensExpanded: Bool { isAvailable && (entity?.state == "playing" || entity?.state == "paused") }
     var isPlaying: Bool { isAvailable && entity?.state == "playing" }
     var isOff: Bool { ["off", "standby"].contains(entity?.state ?? "") }
     private func attribute(_ key: String) -> String? {

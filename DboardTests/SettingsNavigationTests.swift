@@ -6,9 +6,10 @@ import Testing
 struct SettingsNavigationTests {
     @Test func menuContainsOnlyImplementedDestinations() {
         #expect(SettingsMenu.homeAssistant == [.connection, .entities, .integrations, .zigbee])
-        #expect(SettingsMenu.application == [.sources, .home, .activity, .navigation, .appearance])
+        #expect(SettingsMenu.application == [.home, .appearance, .navigation, .activity, .sources])
         #expect(SettingsMenu.about == [.about])
-        #expect(SettingsMenu.allVisibleDestinations == SettingsDestination.allCases)
+        #expect(SettingsMenu.allVisibleDestinations.count == SettingsDestination.allCases.count)
+        #expect(Set(SettingsMenu.allVisibleDestinations) == Set(SettingsDestination.allCases))
     }
 
     @Test func settingsPresentationDoesNotAlterMainNavigation() {

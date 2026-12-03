@@ -63,8 +63,7 @@ struct WeatherOverviewView: View {
     private var hero: some View {
         VStack(spacing: 8) {
             Text(isOzan ? "Ozan" : (weather?.friendlyName ?? "Météo")).font(.title2.weight(.medium))
-            Image(systemName: WeatherCondition.symbol(weather?.state, night: night))
-                .symbolRenderingMode(.multicolor).font(.system(size: 66)).accessibilityHidden(true)
+            weatherSymbol(weather?.state, night: night, shadowRadius: 2).font(.system(size: 66)).accessibilityHidden(true)
             Text(currentTemperature).font(.system(size: 76, weight: .thin, design: .rounded))
                 .minimumScaleFactor(0.5).lineLimit(1)
             Text(WeatherCondition.label(weather?.state)).font(.title3.weight(.medium))
@@ -90,8 +89,7 @@ struct WeatherOverviewView: View {
                         ForEach(rows) { row in
                             VStack(spacing: 10) {
                                 Text(row.date, format: .dateTime.hour()).font(.caption)
-                                Image(systemName: WeatherCondition.symbol(row.condition, night: row.isDaytime == false))
-                                    .symbolRenderingMode(.multicolor).font(.title3)
+                                weatherSymbol(row.condition, night: row.isDaytime == false).font(.title3)
                                     .accessibilityLabel(WeatherCondition.label(row.condition))
                                 Text(temperature(row.high)).font(.subheadline.bold())
                             }
@@ -107,7 +105,7 @@ struct WeatherOverviewView: View {
                         HStack {
                             Text(row.date, format: .dateTime.weekday(.wide)).font(.subheadline.weight(.medium))
                             Spacer()
-                            Image(systemName: WeatherCondition.symbol(row.condition)).symbolRenderingMode(.multicolor).accessibilityHidden(true)
+                            weatherSymbol(row.condition).accessibilityHidden(true)
                             Text("\(temperature(row.low)) / \(temperature(row.high))").font(.subheadline.monospacedDigit())
                         }
                         if let low = row.low, let high = row.high, high >= low {
@@ -124,6 +122,13 @@ struct WeatherOverviewView: View {
                 }
             }
         }
+    }
+
+    private func weatherSymbol(_ condition: String?, night: Bool = false, shadowRadius: CGFloat = 0.8) -> some View {
+        Image(systemName: WeatherCondition.symbol(condition, night: night))
+            .symbolRenderingMode(.multicolor)
+            .shadow(color: colorScheme == .light ? Color(red: 0.19, green: 0.28, blue: 0.38).opacity(0.55) : .clear,
+                    radius: shadowRadius, y: colorScheme == .light ? shadowRadius / 2 : 0)
     }
 
     private var precipitation: some View {

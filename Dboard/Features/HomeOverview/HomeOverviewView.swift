@@ -554,7 +554,10 @@ struct HomeOverviewView: View {
     @ViewBuilder private func detailSheet(_ item: HomeOverviewDetail) -> some View {
         switch item {
         case .problems: HomeProblemsSheet(state: problems)
-        case .media: AppleTVMediaSheet()
+        case .media:
+            let id = preferences.mediaPlayerEntityID
+            let snapshot = HAAppleTVSnapshot(entity: entity(id), selectedEntityID: id)
+            AppleTVMediaSheet(opensExpanded: container.entityStore.syncState == .synchronized && snapshot.opensExpanded)
         case .additionalOpenings:
             HomeOpeningsDetailView(entities: Array(Set(preferences.additionalOpeningIDs.filter { !$0.isEmpty })).sorted().map { id in
                 let source = entity(id)

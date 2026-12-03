@@ -123,6 +123,25 @@ struct HomeOverviewTests {
         #expect(defaults.string(forKey: "dashboard.pages") == "dashboard-data")
     }
 
+    @Test func slideshowEditorOrderPersistsWithoutChangingVisibility() throws {
+        let suite = "HomeOverviewTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HomeOverviewPreferencesStore(defaults: defaults)
+        var expected = store.preferences
+        expected.showsSlideHouse = false
+        expected.slideOrder.append("future-slide")
+        store.preferences = expected
+
+        var reordered = expected.orderedSlides
+        reordered.swapAt(0, 1)
+        expected.slideOrder = reordered.map(\.rawValue) + ["future-slide"]
+        try store.setSlideOrder(reordered)
+
+        #expect(store.preferences == expected)
+        #expect(HomeOverviewPreferencesStore(defaults: defaults).preferences == expected)
+    }
+
     @Test func explicitLightsMergeWithGroupDeduplicateAndApplyExclusions() {
         let store = HomeOverviewStore()
         let entities = dictionary([

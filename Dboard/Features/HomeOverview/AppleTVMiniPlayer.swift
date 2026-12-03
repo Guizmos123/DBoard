@@ -82,7 +82,9 @@ struct AppleTVMiniPlayer: View {
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: dashboardAmbience?.identity)
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: media.title)
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: media.subtitle)
-        .sheet(isPresented: $showsMediaSheet) { AppleTVMediaSheet() }
+        .sheet(isPresented: $showsMediaSheet) {
+            AppleTVMediaSheet(opensExpanded: container.entityStore.syncState == .synchronized && snapshot.opensExpanded)
+        }
         .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
         .onChange(of: media.subtitle) { _, _ in feedback = nil }
 

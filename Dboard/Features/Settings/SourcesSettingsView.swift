@@ -102,6 +102,17 @@ private struct SourcesCategoryView: View {
                     Button("Choisir les prises", systemImage: "plus") { showsOutletsPicker = true }
                 } header: { Text("\(preferences.configuredOutletIDs.count) prises configurées") }
                 footer: { Text("Sélectionnez les switches à synchroniser et contrôler. Les prises identifiées par Home Assistant sont proposées en premier ; les autres switches restent sélectionnables.") }
+                if !preferences.configuredOutletIDs.isEmpty {
+                    Section {
+                        ForEach(preferences.configuredOutletIDs, id: \.self) { outletID in
+                            outletPowerRow(outletID)
+                        }
+                    } header: {
+                        Text("Capteurs de puissance")
+                    } footer: {
+                        Text("Un capteur compatible est associé automatiquement si le registre Home Assistant identifie une seule source sur l’appareil. Vous pouvez choisir le capteur manuellement.")
+                    }
+                }
             case .openings:
                 Section {
                     sourceRow("Portes", keyPath: \.doorsGroupID, domains: ["group"])
@@ -180,9 +191,12 @@ private struct SourcesCategoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if category == .cameras { ToolbarItem(placement: .topBarTrailing) { EditButton() } } }
         .sheet(item: $sourceSelection) { selection in
-            HomeEntityPicker(title: selection.title, domains: selection.domains, selection: selection.currentID) { id in
-                selection.apply(id); sourceSelection = nil
-            }
+            HomeEntityPicker(title: selection.title, domains: selection.domains, selection: selection.currentID,
+                onSelect: { id in selection.apply(id); sourceSelection = nil },
+                preferredDeviceClass: selection.onUseAutomatic != nil ? "power" : nil,
+                onUseAutomatic: selection.onUseAutomatic.map { useAutomatic in
+                    { useAutomatic(); sourceSelection = nil }
+                })
         }
         .sheet(item: $cameraDraft) { draft in
             CameraAssociationEditor(draft: draft) { association in saveCamera(association); cameraDraft = nil }
@@ -191,7 +205,65 @@ private struct SourcesCategoryView: View {
             HomeEntityPicker(title: "Choisir les prises", domains: ["switch"], selection: "", onSelect: { _ in },
                 selections: outletsSelection, preferredDeviceClass: "outlet")
         }
+        .onChange(of: outletDiscovery, initial: true) { _, discovery in
+            if discovery != nil { refreshAutomaticOutletPower() }
+        }
     }
+    private struct OutletDiscovery: Equatable {
+        let outlets: [String]
+        let registryRevision: Int
+        let metadataRevision: Int
+    }
+
+    private var outletDiscovery: OutletDiscovery? {
+        guard category == .outlets, container.catalogAccess.store.syncState == .synchronized else { return nil }
+        return .init(outlets: preferences.configuredOutletIDs, registryRevision: container.entityCatalog.revision,
+                     metadataRevision: container.catalogAccess.store.metadataRevision)
+    }
+
+    private func refreshAutomaticOutletPower() {
+        guard outletDiscovery != nil else { return }
+        var copy = preferences
+        let associations = container.entityCatalog.resolveOutletPower(
+            in: copy, entities: container.catalogAccess.store.entitiesByID
+        )
+        guard associations != copy.outletPowerAssociations else { return }
+        copy.outletPowerAssociations = associations
+        container.homeOverviewPreferences.preferences = copy
+    }
+
+    private func outletPowerRow(_ outletID: String) -> some View {
+        let name = container.entityStore.entity(id: outletID)?.friendlyName ?? outletID
+        let sensorID = preferences.outletPowerSensorID(for: outletID)
+        let sensorName = sensorID.map {
+            container.entityStore.entity(id: $0)?.friendlyName ?? $0
+        }
+        return Button {
+            sourceSelection = .init(title: "Capteur de puissance", currentID: sensorID ?? "", domains: ["sensor"],
+                onUseAutomatic: {
+                    var copy = preferences
+                    copy.outletPowerAssociations.removeValue(forKey: outletID)
+                    if outletDiscovery != nil {
+                        copy.outletPowerAssociations = container.entityCatalog.resolveOutletPower(
+                            in: copy, entities: container.catalogAccess.store.entitiesByID
+                        )
+                    }
+                    container.homeOverviewPreferences.preferences = copy
+                }) { id in
+                    var copy = preferences
+                    guard copy.configuredOutletIDs.contains(outletID),
+                          let sensor = container.catalogAccess.store.entity(id: id),
+                          OutletPowerAssociation.wattsPerUnit(of: sensor) != nil else { return }
+                    copy.outletPowerAssociations[outletID] = .init(sensorID: id, isAutomatic: false)
+                    container.homeOverviewPreferences.preferences = copy
+                }
+        } label: {
+            LabeledContent(name) {
+                Text(sensorName ?? "Choisir un capteur")
+            }
+        }
+    }
+
     private var outletsSelection: Binding<[String]> {
         Binding(get: { preferences.configuredOutletIDs }, set: { ids in
             var copy = preferences
@@ -239,7 +311,10 @@ private struct SourcesCategoryView: View {
 }
 
 private struct HomeSourceSelection: Identifiable {
-    let id = UUID(); let title: String; let currentID: String; let domains: Set<String>; let apply: (String) -> Void
+    let id = UUID()
+    let title: String; let currentID: String; let domains: Set<String>
+    var onUseAutomatic: (() -> Void)? = nil
+    let apply: (String) -> Void
 }
 
 private struct HomeEntityPicker: View {
@@ -248,31 +323,26 @@ private struct HomeEntityPicker: View {
     let title: String; let domains: Set<String>; let selection: String; let onSelect: (String) -> Void
     var selections: Binding<[String]>? = nil
     var preferredDeviceClass: String? = nil
+    var onUseAutomatic: (() -> Void)? = nil
     @State private var query = ""
     @State private var catalogOwner = UUID()
     @State private var results = HACatalogSearchResult()
     @State private var resultGeneration: UUID?
     private var request: HACatalogSearchRequest { .init(text: query, domains: domains, style: .picker) }
+    private var requiresPowerSensor: Bool { onUseAutomatic != nil }
 
     var body: some View {
         let visibleResults = resultGeneration == container.catalogAccess.cacheGeneration ? results : HACatalogSearchResult()
         NavigationStack {
-            List(visibleResults.items) { item in
-                Button {
-                    if let selections {
-                        var ids = selections.wrappedValue
-                        if ids.contains(item.id) { ids.removeAll { $0 == item.id } } else { ids.append(item.id) }
-                        selections.wrappedValue = ids
-                    } else { onSelect(item.id) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(item.name ?? item.id).foregroundStyle(.primary)
-                            Text(item.id).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if selections?.wrappedValue.contains(item.id) ?? (item.id == selection) { Image(systemName: "checkmark") }
+            List {
+                ForEach(visibleResults.items) { item in
+                    pickerRow(item)
+                }
+                if let onUseAutomatic {
+                    if visibleResults.items.isEmpty && resultGeneration == container.catalogAccess.cacheGeneration {
+                        Text("Aucun capteur de puissance compatible").foregroundStyle(.secondary)
                     }
+                    Button("Association automatique", systemImage: "link", action: onUseAutomatic)
                 }
             }
             .searchable(text: $query, prompt: "Rechercher une entité")
@@ -281,7 +351,7 @@ private struct HomeEntityPicker: View {
                     ContentUnavailableView("Catalogue indisponible", systemImage: "exclamationmark.triangle", description: Text(message))
                 } else if container.catalogAccess.store.syncState != .synchronized {
                     ProgressView("Chargement des entités…")
-                } else if visibleResults.compatibleCount == 0 {
+                } else if visibleResults.compatibleCount == 0 && !requiresPowerSensor {
                     ContentUnavailableView("Aucune entité compatible", systemImage: "square.stack.3d.up.slash")
                 }
             }
@@ -290,10 +360,17 @@ private struct HomeEntityPicker: View {
         }
         .onAppear { container.catalogAccess.acquire(catalogOwner) }
         .onDisappear { container.catalogAccess.release(catalogOwner) }
-        .task(id: CatalogSearchTaskID(request: request, revision: container.catalogAccess.indexRevision)) {
+        .task(id: CatalogSearchTaskID(request: request, revision: container.catalogAccess.indexRevision,
+                                     metadataRevision: requiresPowerSensor ? container.catalogAccess.store.metadataRevision : nil)) {
             let generation = container.catalogAccess.cacheGeneration
             do {
                 var result = try await container.catalogAccess.search(request)
+                if requiresPowerSensor {
+                    result.items = result.items.filter { item in
+                        guard let sensor = container.catalogAccess.store.entity(id: item.id) else { return false }
+                        return OutletPowerAssociation.wattsPerUnit(of: sensor) != nil
+                    }
+                }
                 if let preferredDeviceClass {
                     let preferred = Set(result.items.compactMap { item in
                         container.catalogAccess.store.entity(id: item.id)?.attributes["device_class"]?.stringValue == preferredDeviceClass ? item.id : nil
@@ -305,6 +382,25 @@ private struct HomeEntityPicker: View {
                 results = result
                 resultGeneration = generation
             } catch { }
+        }
+    }
+
+    private func pickerRow(_ item: HACatalogSearchResult.Item) -> some View {
+        Button {
+            if let selections {
+                var ids = selections.wrappedValue
+                if ids.contains(item.id) { ids.removeAll { $0 == item.id } } else { ids.append(item.id) }
+                selections.wrappedValue = ids
+            } else { onSelect(item.id) }
+        } label: {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(item.name ?? item.id).foregroundStyle(.primary)
+                    Text(item.id).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if selections?.wrappedValue.contains(item.id) ?? (item.id == selection) { Image(systemName: "checkmark") }
+            }
         }
     }
 }

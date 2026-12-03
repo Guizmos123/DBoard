@@ -3,9 +3,10 @@ import SwiftUI
 /// Explicit associations survive missing or temporarily unavailable HA entities.
 struct OutletsOverviewView: View {
     @Environment(AppContainer.self) private var container
-    private var outletIDs: [String] { container.homeOverviewPreferences.preferences.configuredOutletIDs }
+    private var preferences: HomeOverviewPreferences { container.homeOverviewPreferences.preferences }
 
     var body: some View {
+        let outletIDs = preferences.configuredOutletIDs
         List {
             if container.entityStore.syncState != .synchronized {
                 Section {
@@ -20,7 +21,7 @@ struct OutletsOverviewView: View {
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(outletIDs, id: \.self) { id in
-                        OutletCard(entityID: id)
+                        OutletCard(entityID: id, powerSensorID: preferences.outletPowerSensorID(for: id))
                             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
@@ -54,6 +55,12 @@ private struct OutletCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var executing = false
     let entityID: String
+    let powerSensorID: String?
+    private var watts: Double? {
+        guard container.entityStore.syncState == .synchronized,
+              let powerSensorID, let sensor = container.entityStore.entity(id: powerSensorID) else { return nil }
+        return OutletPowerAssociation.watts(from: sensor)
+    }
     private var entity: HAEntity? { container.entityStore.entity(id: entityID) }
     private var busy: Bool { executing || container.commandClient.isInProgress(entityID: entityID) }
     private var canControl: Bool {
@@ -81,6 +88,11 @@ private struct OutletCard: View {
                     Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(state).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let watts {
+                        let value = watts.formatted(.number.precision(.significantDigits(1...4)))
+                        Label("\(value) W", systemImage: "bolt.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     let message = feedback(fallback: state)
                     if message != state {
                         Text(message).font(.caption).foregroundStyle(.secondary)

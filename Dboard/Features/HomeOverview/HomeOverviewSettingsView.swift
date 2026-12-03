@@ -60,64 +60,36 @@ struct HomeOverviewSettingsView: View {
 private struct HomeSlideshowSettingsView: View {
     @Environment(AppContainer.self) private var container
 
-    @State private var displayedSlides: [HomeLivingSlide] = []
-    @State private var hasUnsavedOrder = false
+    @State private var editMode: EditMode = .inactive
     @State private var saveError: String?
 
-    private var storedSlides: [HomeLivingSlide] { container.homeOverviewPreferences.preferences.orderedSlides }
-
     var body: some View {
+        let slides = container.homeOverviewPreferences.preferences.orderedSlides
         Form {
             Section {
                 Toggle("Masquage automatique", isOn: visibility(\.automaticallyHidesInactiveSlides))
             }
             Section {
-                ForEach(displayedSlides) { slide in
+                ForEach(slides) { slide in
                     Toggle(slide.title, isOn: visibility(slide.visibilityKeyPath))
                 }
                 .onMove { source, destination in
-                    #if DEBUG
-                    traceNativeMove("slideshow callback source=\(Array(source)) destination=\(destination) before=\(displayedSlides)")
-                    #endif
-                    var proposed = displayedSlides
-                    proposed.move(fromOffsets: source, toOffset: destination)
-                    #if DEBUG
-                    traceNativeMove("slideshow proposed=\(proposed)")
-                    #endif
-                    displayedSlides = proposed
-                    hasUnsavedOrder = true
+                    var order = slides
+                    order.move(fromOffsets: source, toOffset: destination)
+                    guard order != slides else { return }
                     do {
-                        try container.homeOverviewPreferences.setSlideOrder(proposed)
-                        hasUnsavedOrder = false
-                        #if DEBUG
-                        traceNativeMove("slideshow saved and verified=\(storedSlides)")
-                        #endif
+                        try container.homeOverviewPreferences.setSlideOrder(order)
                     } catch {
-                        #if DEBUG
-                        traceNativeMove("slideshow save failed: \(error.localizedDescription)")
-                        #endif
                         saveError = error.localizedDescription
                     }
                 }
             }
         }
-        .onAppear {
-            #if DEBUG
-            traceNativeMove("slideshow appear before=\(displayedSlides) stored=\(storedSlides) dirty=\(hasUnsavedOrder)")
-            #endif
-            if !hasUnsavedOrder { displayedSlides = storedSlides }
-        }
-        #if DEBUG
-        .onDisappear { traceNativeMove("slideshow disappear") }
-        .onChange(of: displayedSlides) { _, slides in traceNativeMove("slideshow list data=\(slides)") }
-        #endif
-        .onChange(of: storedSlides) { _, slides in
-            if !hasUnsavedOrder, displayedSlides != slides { displayedSlides = slides }
-        }
         .alert("Impossible d’enregistrer l’ordre", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }
         )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "Erreur inconnue") }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { EditButton() } }
+        .environment(\.editMode, $editMode)
         .navigationTitle("Slideshow")
         .navigationBarTitleDisplayMode(.inline)
     }

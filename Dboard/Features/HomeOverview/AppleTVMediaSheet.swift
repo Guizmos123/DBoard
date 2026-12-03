@@ -13,6 +13,11 @@ struct AppleTVMediaSheet: View {
     @State private var loadedArtwork: ArtworkRequest?
     @State private var isSeeking = false
     @State private var draftPosition = 0.0
+    @State private var selectedDetent: PresentationDetent
+
+    init(opensExpanded: Bool = false) {
+        _selectedDetent = State(initialValue: opensExpanded ? .large : .medium)
+    }
 
     private var selectedEntityID: String { container.homeOverviewPreferences.preferences.mediaPlayerEntityID }
     private var media: HAAppleTVSnapshot { .init(entity: container.entityStore.entity(id: selectedEntityID), selectedEntityID: selectedEntityID) }
@@ -92,7 +97,7 @@ struct AppleTVMediaSheet: View {
                 .padding(.top, 8)
                 .padding(.trailing, 12)
         }
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
         .animation(motion ? .easeInOut(duration: 0.3) : nil, value: media.sheetTitle)
         .animation(motion ? .easeInOut(duration: 0.3) : nil, value: media.sheetSubtitle)
         .onChange(of: media.sheetTitle) { _, _ in isSeeking = false; feedback = nil }

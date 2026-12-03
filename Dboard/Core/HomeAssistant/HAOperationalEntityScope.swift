@@ -26,7 +26,9 @@ nonisolated struct HAOperationalEntityScope: Equatable, Sendable {
             preferences.weatherEntityID, preferences.outdoorTemperatureEntityID, preferences.indoorTemperatureEntityID,
             preferences.humidityEntityID, preferences.currentPowerEntityID, preferences.todayEnergyEntityID
         ])
-        ids.formUnion(preferences.configuredOutletIDs)
+        let outlets = preferences.configuredOutletIDs
+        ids.formUnion(outlets)
+        ids.formUnion(outlets.compactMap(preferences.outletPowerSensorID(for:)))
         ids.formUnion(preferences.includedLightIDs + preferences.excludedLightIDs
             + preferences.includedDoorIDs + preferences.includedWindowIDs + preferences.additionalOpeningIDs)
         for association in preferences.cameraAssociations {

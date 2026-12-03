@@ -43,6 +43,35 @@ nonisolated enum HomeLivingSlide: String, CaseIterable, Identifiable, Hashable, 
     }
 }
 
+nonisolated struct OutletPowerAssociation: Codable, Equatable, Sendable {
+    let sensorID: String
+    let isAutomatic: Bool
+
+    static func wattsPerUnit(of entity: HAEntity) -> Double? {
+        guard entity.domain == "sensor" else { return nil }
+        if let deviceClass = entity.attributes["device_class"]?.stringValue, deviceClass != "power" {
+            return nil
+        }
+        switch entity.unitOfMeasurement {
+        case "µW", "μW": return 0.000001
+        case "mW": return 0.001
+        case "W": return 1
+        case "kW": return 1_000
+        case "MW": return 1_000_000
+        case "GW": return 1_000_000_000
+        case "TW": return 1_000_000_000_000
+        default: return nil
+        }
+    }
+
+    static func watts(from entity: HAEntity) -> Double? {
+        guard entity.availability == .available, let scale = wattsPerUnit(of: entity),
+              let value = Double(entity.state) else { return nil }
+        let watts = value * scale
+        return watts.isFinite ? watts : nil
+    }
+}
+
 nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     // String identifiers allow unknown/new slides without losing older preferences.
     var slideOrder: [String] = HomeLivingSlide.allCases.map(\.rawValue)
@@ -86,6 +115,14 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     var showsAdditionalOpenings = true
     var additionalOpeningIDs = ["binary_sensor.garage_usl", "binary_sensor.portail_usl", "binary_sensor.garage"]
     var selectedOutletIDs: [String] = []
+    var outletPowerAssociations: [String: OutletPowerAssociation] = [:]
+
+    func outletPowerSensorID(for outletID: String) -> String? {
+        guard let id = outletPowerAssociations[outletID]?.sensorID,
+              id.hasPrefix("sensor."), HAOperationalEntityScope.isValidEntityID(id) else { return nil }
+        return id
+    }
+
     var configuredOutletIDs: [String] {
         var seen = Set<String>()
         return selectedOutletIDs.filter {
@@ -143,7 +180,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         case artworkMediaPlayerEntityID, mediaPlayerEntityID, alarmEntityID, weatherEntityID, outdoorTemperatureEntityID, indoorTemperatureEntityID
         case humidityEntityID, currentPowerEntityID, todayEnergyEntityID, showsAdditionalOpenings
         case additionalOpeningIDs, cameraAssociations, defaultCameraID
-        case selectedOutletIDs
+        case selectedOutletIDs, outletPowerAssociations
         case includedLightIDs, excludedLightIDs, includedDoorIDs, includedWindowIDs
         case automaticallyFocusesDetectedCamera, detectionHighlightSeconds, contextualAnimations
     }
@@ -184,6 +221,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         showsAdditionalOpenings = try values.decodeIfPresent(Bool.self, forKey: .showsAdditionalOpenings) ?? showsAdditionalOpenings
         additionalOpeningIDs = try values.decodeIfPresent([String].self, forKey: .additionalOpeningIDs) ?? additionalOpeningIDs
         selectedOutletIDs = try values.decodeIfPresent([String].self, forKey: .selectedOutletIDs) ?? []
+        outletPowerAssociations = try values.decodeIfPresent([String: OutletPowerAssociation].self, forKey: .outletPowerAssociations) ?? [:]
         includedLightIDs = try values.decodeIfPresent([String].self, forKey: .includedLightIDs) ?? includedLightIDs
         excludedLightIDs = try values.decodeIfPresent([String].self, forKey: .excludedLightIDs) ?? excludedLightIDs
         includedDoorIDs = try values.decodeIfPresent([String].self, forKey: .includedDoorIDs) ?? includedDoorIDs

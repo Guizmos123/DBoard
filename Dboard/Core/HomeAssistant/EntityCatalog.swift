@@ -22,6 +22,34 @@ final class EntityCatalog {
 
     var entries: [EntityCatalogEntry] { Array(entriesByID.values) }
 
+    func resolveOutletPower(in preferences: HomeOverviewPreferences, entities: [String: HAEntity]) -> [String: OutletPowerAssociation] {
+        let outletsByDevice = Dictionary(grouping: preferences.configuredOutletIDs.compactMap { outletID -> (String, String)? in
+            guard let deviceID = entriesByID[outletID]?.deviceID, !deviceID.isEmpty else { return nil }
+            return (deviceID, outletID)
+        }, by: { $0.0 })
+        guard !outletsByDevice.isEmpty else { return preferences.outletPowerAssociations }
+
+        var sensorsByDevice: [String: [String]] = [:]
+        for entry in entriesByID.values {
+            guard entry.disabled != true, let deviceID = entry.deviceID, outletsByDevice[deviceID] != nil,
+                  let entity = entities[entry.entityID], OutletPowerAssociation.wattsPerUnit(of: entity) != nil else { continue }
+            sensorsByDevice[deviceID, default: []].append(entry.entityID)
+        }
+
+        var associations = preferences.outletPowerAssociations
+        for (deviceID, outlets) in outletsByDevice {
+            let sensors = sensorsByDevice[deviceID] ?? []
+            for (_, outletID) in outlets where associations[outletID]?.isAutomatic != false {
+                if outlets.count == 1, sensors.count == 1, let sensor = sensors.first {
+                    associations[outletID] = .init(sensorID: sensor, isAutomatic: true)
+                } else {
+                    associations.removeValue(forKey: outletID)
+                }
+            }
+        }
+        return associations
+    }
+
     func reconcile(registryEntries: [EntityCatalogEntry], entities: [HAEntity]) {
         // Compatibility entry point. Live snapshots use the prepared dictionary.
         if let prepared = try? Self.prepareEntries(registryEntries: registryEntries,

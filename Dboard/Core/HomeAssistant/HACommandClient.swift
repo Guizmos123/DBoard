@@ -49,6 +49,7 @@ nonisolated enum HACommand: Equatable, Sendable {
     case sceneTurnOn(entityID: String)
     case scriptTurnOn(entityID: String)
     case updateInstall(entityID: String, backup: Bool?)
+    case updateSkip(entityID: String, version: String)
     case dismissPersistentNotification(notificationID: String)
     case alarmArmHome(entityID: String)
     case alarmArmNight(entityID: String)
@@ -59,7 +60,7 @@ nonisolated enum HACommand: Equatable, Sendable {
         case let .lightTurnOn(id, _), let .lightTurnOff(id), let .switchTurnOn(id),
              let .switchTurnOff(id), let .inputBooleanTurnOff(id), let .coverOpen(id), let .coverClose(id),
              let .sceneTurnOn(id), let .scriptTurnOn(id),
-             let .updateInstall(id, _): id
+             let .updateInstall(id, _), let .updateSkip(id, _): id
         case let .alarmArmHome(id), let .alarmArmNight(id), let .alarmDisarm(id), let .mediaPlayerPower(id, _), let .mediaPlayerTransport(id, _): id
         case let .dismissPersistentNotification(id): "persistent_notification.\(id)"
         }
@@ -86,6 +87,7 @@ nonisolated enum HACommandStatus: Equatable, Sendable {
 nonisolated enum HACommandError: LocalizedError, Equatable {
     case disconnected, unavailable, incompatibleDomain, unsupportedCapability, invalidParameter
     case alreadyInProgress, permissionDenied, rejected, uncertain, alarmCodeRequired, alarmConfiguration
+    case updateNoLongerSkippable
 
     var errorDescription: String? {
         switch self {
@@ -98,6 +100,7 @@ nonisolated enum HACommandError: LocalizedError, Equatable {
         case .permissionDenied: "Home Assistant a refusé cette action faute d’autorisation."
         case .rejected: "Home Assistant a refusé la commande."
         case .uncertain: "Résultat non confirmé. La commande ne sera pas renvoyée automatiquement."
+        case .updateNoLongerSkippable: "Cette version ne peut plus être ignorée. Vérifiez la mise à jour proposée."
         case .alarmCodeRequired: HAAlarmoFeedback.requiredCode
         case .alarmConfiguration: "Exigence de code ou configuration Alarmo inconnue. Aucune commande envoyée."
         }
@@ -200,9 +203,12 @@ final class HACommandClient {
         let id = command.entityID
         let confirmsBooleanOff: Bool
         if case .inputBooleanTurnOff = command { confirmsBooleanOff = true } else { confirmsBooleanOff = false }
-        var ownsBooleanLock = false
+        let holdsLockThroughConfirmation: Bool
+        if case .updateSkip = command { holdsLockThroughConfirmation = true }
+        else { holdsLockThroughConfirmation = confirmsBooleanOff }
+        var ownsConfirmationLock = false
         defer {
-            if ownsBooleanLock, inFlight.contains(id) { finishSend(entityID: id) }
+            if ownsConfirmationLock, inFlight.contains(id) { finishSend(entityID: id) }
         }
         let action = Self.actionDescription(command)
         // OFF invalidates unsent brightness and waits for an already transmitted service call.
@@ -232,7 +238,7 @@ final class HACommandClient {
             let generation = (generations[id] ?? 0) + 1
             generations[id] = generation
             inFlight.insert(id)
-            ownsBooleanLock = confirmsBooleanOff
+            ownsConfirmationLock = holdsLockThroughConfirmation
             statuses[id] = .sending(action: action)
             do {
                 _ = try await connection.sendCommand(
@@ -253,7 +259,7 @@ final class HACommandClient {
             }
             // Release the credential-bearing payload before waiting for entity confirmation.
             prepared.payload = [:]
-            if !confirmsBooleanOff { finishSend(entityID: id) }
+            if !holdsLockThroughConfirmation { finishSend(entityID: id) }
             statuses[id] = .accepted(action: action)
             guard let expected = prepared.expectedState else { return statuses[id]! }
             let confirmed: Bool
@@ -561,6 +567,11 @@ final class HACommandClient {
         case .scriptTurnOn:
             guard entity.domain == "script" else { throw HACommandError.incompatibleDomain }
             domain = "script"; service = "turn_on"; expected = nil
+        case let .updateSkip(_, version):
+            guard entity.domain == "update" else { throw HACommandError.incompatibleDomain }
+            guard store.syncState == .synchronized else { throw HACommandError.unavailable }
+            guard entity.skippableUpdateVersion == version else { throw HACommandError.updateNoLongerSkippable }
+            domain = "update"; service = "skip"; expected = "off"
         case let .updateInstall(_, backup):
             guard entity.domain == "update" else { throw HACommandError.incompatibleDomain }
             if backup != nil {
@@ -607,6 +618,9 @@ final class HACommandClient {
                     // HA may report rounded brightness; allow one 0–255 step, not any ON update.
                     guard case let .number(actual) = current.attributes["brightness"],
                           actual.isFinite, abs(actual - Double(brightness)) <= 1 else { continue }
+                }
+                if case let .updateSkip(_, version) = command {
+                    guard current.attributes["skipped_version"]?.stringValue == version else { continue }
                 }
                 return true
             }
@@ -657,6 +671,7 @@ final class HACommandClient {
         case .sceneTurnOn: "Déclencher la scène"
         case .scriptTurnOn: "Exécuter le script"
         case .updateInstall: "Installer la mise à jour"
+        case .updateSkip: "Ignorer la mise à jour"
         case .dismissPersistentNotification: "Acquitter la notification"
         case .alarmArmHome: "Activer le mode Présence"
         case .alarmArmNight: "Activer le mode Nuit"

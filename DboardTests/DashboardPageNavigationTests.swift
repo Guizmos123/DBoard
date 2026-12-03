@@ -47,6 +47,28 @@ struct DashboardPageNavigationTests {
         ])
     }
 
+    @Test func editorOrderPreservesVisibilityAndKeepsHomeFirst() throws {
+        let fixture = try Fixture()
+        let initialPages = fixture.store.orderedPages
+        let ids = initialPages.map(\.id)
+        var reordered = ids
+        reordered.swapAt(1, 4)
+
+        try fixture.store.setOrder(reordered)
+        #expect(fixture.store.orderedPages.map(\.id) == reordered)
+        let reloaded = DashboardPageStore(fileURL: fixture.url)
+        #expect(reloaded.orderedPages.map(\.id) == reordered)
+        #expect(Set(reloaded.visiblePages.map(\.id)) == Set(initialPages.filter(\.isVisible).map(\.id)))
+        #expect(reloaded.navigationLayout.showsMoreTab)
+
+        var invalidOrder = reordered
+        invalidOrder.swapAt(0, 1)
+        #expect(throws: DashboardPageStoreError.protectedPage) {
+            try reloaded.setOrder(invalidOrder)
+        }
+        #expect(DashboardPageStore(fileURL: fixture.url).orderedPages.map(\.id) == reordered)
+    }
+
     @Test func corruptConfigurationIsNotSilentlyOverwritten() throws {
         let fixture = try Fixture(seedStore: false)
         let corrupt = Data("not-json".utf8)

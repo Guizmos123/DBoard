@@ -14,7 +14,9 @@ struct HAOperationalEntityScopeTests {
         let client = ScopeCommandClient(support: .server)
         client.states = ["switch.coffee": full("switch.coffee", "unavailable"),
                          "switch.unselected": full("switch.unselected", "on"),
-                         "switch.lampe_led": full("switch.lampe_led", "off")]
+                         "switch.lampe_led": full("switch.lampe_led", "off"),
+                         "sensor.coffee_power": full("sensor.coffee_power", "12.5"),
+                         "sensor.unselected_power": full("sensor.unselected_power", "50")]
         let store = HAEntityStore()
         let coordinator = EntitySyncCoordinator(client: client, store: store, catalog: EntityCatalog(), scope: {
             HAOperationalEntityScope.configured(preferences: preferences.preferences, pages: [])
@@ -23,14 +25,64 @@ struct HAOperationalEntityScopeTests {
         defer { coordinator.stop() }
         try await eventually { store.syncState == .synchronized }
         #expect(store.entity(id: "switch.coffee") == nil)
+        preferences.preferences.outletPowerAssociations = [
+            "switch.coffee": .init(sensorID: "sensor.coffee_power", isAutomatic: false),
+            "switch.unselected": .init(sensorID: "sensor.unselected_power", isAutomatic: false)
+        ]
         preferences.preferences.selectedOutletIDs = ["switch.coffee", "switch.coffee"]
-        try await eventually { store.entity(id: "switch.coffee")?.state == "unavailable" }
+        try await eventually {
+            store.entity(id: "switch.coffee")?.state == "unavailable"
+                && store.entity(id: "sensor.coffee_power")?.state == "12.5"
+        }
+        client.emit(id: "sensor.coffee_power", state: "13")
+        try await eventually { store.entity(id: "sensor.coffee_power")?.state == "13" }
+        #expect(store.entity(id: "sensor.unselected_power") == nil)
+        #expect(!coordinator.filter.resolvedScope!.domains.contains("sensor"))
         #expect(preferences.preferences.configuredOutletIDs == ["switch.coffee"])
         #expect(!coordinator.filter.resolvedScope!.domains.contains("switch"))
         #expect(store.entity(id: "switch.unselected") == nil)
         preferences.preferences.selectedOutletIDs = []
-        try await eventually { store.entity(id: "switch.coffee") == nil }
+        try await eventually { store.entity(id: "switch.coffee") == nil && store.entity(id: "sensor.coffee_power") == nil }
         #expect(store.entity(id: "switch.lampe_led") != nil) // Still required by Lights.
+    }
+
+    @Test func outletPowerAssociationUsesDeviceIdentityAndRejectsAmbiguity() throws {
+        let catalog = EntityCatalog()
+        func entry(_ id: String, device: String) -> EntityCatalogEntry {
+            .init(entityID: id, deviceID: device, areaID: nil, name: nil, originalName: nil,
+                  category: nil, hidden: nil, disabled: nil, platform: nil)
+        }
+        func sensor(_ id: String, state: String = "0.0125", unit: String = "kW", deviceClass: String = "power") -> HAEntity {
+            .init(entityID: id, state: state, attributes: [
+                "unit_of_measurement": .string(unit), "device_class": .string(deviceClass)
+            ])
+        }
+
+        let power = sensor("sensor.watts")
+        let energy = sensor("sensor.coffee_energy", unit: "Wh", deviceClass: "energy")
+        let unrelated = sensor("sensor.coffee_power")
+        let second = sensor("sensor.second")
+        let entries = [entry("switch.coffee", device: "a"), entry(power.id, device: "a"),
+                       entry(energy.id, device: "a"), entry(unrelated.id, device: "b"), entry(second.id, device: "a")]
+        var entities = Dictionary(uniqueKeysWithValues: [power, energy, unrelated].map { ($0.id, $0) })
+        catalog.reconcile(registryEntries: entries, entities: Array(entities.values))
+        var preferences = HomeOverviewPreferences.defaults
+        preferences.selectedOutletIDs = ["switch.coffee"]
+
+        let automatic = catalog.resolveOutletPower(in: preferences, entities: entities)
+        #expect(automatic["switch.coffee"] == .init(sensorID: power.id, isAutomatic: true))
+        #expect(OutletPowerAssociation.watts(from: power) == 12.5)
+        #expect(OutletPowerAssociation.watts(from: energy) == nil)
+        #expect(OutletPowerAssociation.watts(from: sensor("sensor.zero", state: "0", unit: "W")) == 0)
+        #expect(OutletPowerAssociation.watts(from: sensor("sensor.unavailable", state: "unavailable")) == nil)
+
+        preferences.outletPowerAssociations = automatic
+        entities[second.id] = second
+        #expect(catalog.resolveOutletPower(in: preferences, entities: entities).isEmpty)
+        preferences.outletPowerAssociations["switch.coffee"] = .init(sensorID: unrelated.id, isAutomatic: false)
+        #expect(catalog.resolveOutletPower(in: preferences, entities: entities) == preferences.outletPowerAssociations)
+        let data = try JSONEncoder().encode(preferences)
+        #expect(try JSONDecoder().decode(HomeOverviewPreferences.self, from: data).outletPowerAssociations == preferences.outletPowerAssociations)
     }
 
     @Test func configuredScopeIncludesIndirectFixedSourcesAndOnlyActivityDomains() {
