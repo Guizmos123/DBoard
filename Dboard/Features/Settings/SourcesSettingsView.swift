@@ -101,7 +101,7 @@ private struct SourcesCategoryView: View {
                         }
                     Button("Choisir les prises", systemImage: "plus") { showsOutletsPicker = true }
                 } header: { Text("\(preferences.configuredOutletIDs.count) prises configurées") }
-                footer: { Text("Sélectionnez les switches à synchroniser et contrôler. Les prises identifiées par Home Assistant sont proposées en premier ; les autres switches restent sélectionnables.") }
+                footer: { Text("Sélectionnez les prises et ventilateurs à synchroniser et contrôler. Les prises identifiées par Home Assistant sont proposées en premier.") }
                 if !preferences.configuredOutletIDs.isEmpty {
                     Section {
                         ForEach(preferences.configuredOutletIDs, id: \.self) { outletID in
@@ -202,7 +202,7 @@ private struct SourcesCategoryView: View {
             CameraAssociationEditor(draft: draft) { association in saveCamera(association); cameraDraft = nil }
         }
         .sheet(isPresented: $showsOutletsPicker) {
-            HomeEntityPicker(title: "Choisir les prises", domains: ["switch"], selection: "", onSelect: { _ in },
+            HomeEntityPicker(title: "Choisir les prises", domains: ["switch", "fan"], selection: "", onSelect: { _ in },
                 selections: outletsSelection, preferredDeviceClass: "outlet")
         }
         .onChange(of: outletDiscovery, initial: true) { _, discovery in

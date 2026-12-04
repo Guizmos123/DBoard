@@ -29,8 +29,6 @@ struct NavigationSettingsView: View {
                 }
             } header: {
                 Text("Pages")
-            } footer: {
-                Text("Jusqu’à cinq pages apparaissent directement. Au-delà, les quatre premières et l’accès Plus sont affichés ; les autres pages visibles restent accessibles dans Plus.")
             }
 
             Section {

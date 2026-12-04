@@ -21,7 +21,10 @@ struct AppleTVMiniPlayer: View {
     var body: some View {
         let media = snapshot
         HStack(spacing: 11) {
-            Button { showsMediaSheet = true } label: {
+            Button {
+                guard ready, snapshot.canOpenMediaSheet else { return }
+                showsMediaSheet = true
+            } label: {
                 HStack(spacing: 11) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 12).fill(.primary.opacity(0.045))
@@ -48,7 +51,7 @@ struct AppleTVMiniPlayer: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Ouvrir le lecteur multimédia")
+            .accessibilityHint(media.canOpenMediaSheet ? "Ouvrir le lecteur multimédia" : "")
             Button {
                 guard ready, !executing, let command = snapshot.powerCommand else { return }
                 executing = true
@@ -83,7 +86,7 @@ struct AppleTVMiniPlayer: View {
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: media.title)
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: media.subtitle)
         .sheet(isPresented: $showsMediaSheet) {
-            AppleTVMediaSheet(opensExpanded: container.entityStore.syncState == .synchronized && snapshot.opensExpanded)
+            AppleTVMediaSheet()
         }
         .onScrollVisibilityChange(threshold: 0.1) { visible = $0 }
         .onChange(of: media.subtitle) { _, _ in feedback = nil }

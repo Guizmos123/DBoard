@@ -4,6 +4,31 @@ import Testing
 
 @MainActor
 struct HomeOverviewTests {
+    @Test func slideshowAutoplayDefaultsOnAndPersistsIndependentlyOfContextualAnimations() throws {
+        let suite = "HomeOverviewTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(Data(#"{"contextualAnimations":false,"showsSlideVehicle":false}"#.utf8),
+                     forKey: HomeOverviewPreferencesStore.storageKey)
+
+        let store = HomeOverviewPreferencesStore(defaults: defaults)
+        #expect(store.preferences.automaticallyAdvancesSlides)
+        #expect(!store.preferences.contextualAnimations)
+
+        var preferences = store.preferences
+        preferences.automaticallyAdvancesSlides = false
+        preferences.contextualAnimations = true
+        store.preferences = preferences
+
+        let reloaded = HomeOverviewPreferencesStore(defaults: defaults)
+        #expect(!reloaded.preferences.automaticallyAdvancesSlides)
+        #expect(reloaded.preferences.contextualAnimations)
+        #expect(!reloaded.preferences.showsSlideVehicle)
+        #expect(reloaded.preferences.orderedSlides == store.preferences.orderedSlides)
+        reloaded.resetDisplayPreferences()
+        #expect(reloaded.preferences.automaticallyAdvancesSlides)
+    }
+
     @Test func outletAssociationsAreBackwardCompatibleDeduplicatedAndPersistent() throws {
         let legacy = try JSONDecoder().decode(HomeOverviewPreferences.self, from: Data("{\"lightsGroupID\":\"group.legacy\"}".utf8))
         #expect(legacy.selectedOutletIDs.isEmpty)

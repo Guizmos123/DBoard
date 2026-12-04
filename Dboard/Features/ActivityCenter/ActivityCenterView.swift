@@ -353,7 +353,13 @@ private struct ActivityDetailView: View {
                             LabeledContent(key, value: item.additionalInformation[key] ?? "")
                         }
                     }
-                    actionSection(item)
+                    alertActionSection(item)
+                }
+                .listSectionSpacing(item.category == .update ? .compact : .default)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if item.category == .update, let entityID = item.additionalInformation["Entité"] {
+                        updateActions(entityID: entityID)
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .navigationTitle(item.title)
@@ -384,28 +390,45 @@ private struct ActivityDetailView: View {
         } message: { Text(actionMessage ?? "") }
     }
 
-    @ViewBuilder private func actionSection(_ item: ActivityItem) -> some View {
-        if item.category == .update, let entityID = item.additionalInformation["Entité"] {
-            let entity = container.entityStore.entity(id: entityID)
-            let inProgress = entity?.state == "in_progress" || entity?.attributes["in_progress"]?.boolValue == true
-            let supportsBackup = ((entity?.attributes["supported_features"]?.intValue ?? 0) & 8) != 0
-            let busy = pendingUpdates.contains(entityID) || container.commandClient.isInProgress(entityID: entityID)
-            Section("Action") {
-                Button(inProgress ? "Installation en cours…" : "Installer", systemImage: "arrow.down.circle.fill") {
-                    confirmation = .install(entityID: entityID, supportsBackup: supportsBackup)
-                }.disabled(entity == nil || entity?.availability != .available || inProgress || busy)
-                if let version = entity?.skippableUpdateVersion {
-                    Button("Ignorer", systemImage: "forward.end") {
-                        confirmation = .skip(entityID: entityID, version: version)
-                    }
-                    .foregroundStyle(.secondary)
-                    .disabled(busy || container.entityStore.syncState != .synchronized
-                        || container.homeAssistantClient.state != .connected)
-                }
-                Text("Home Assistant peut interrompre ou redémarrer l’équipement pendant l’installation.").font(.footnote).foregroundStyle(.secondary)
+    private func updateActions(entityID: String) -> some View {
+        let entity = container.entityStore.entity(id: entityID)
+        let inProgress = entity?.state == "in_progress" || entity?.attributes["in_progress"]?.boolValue == true
+        let supportsBackup = ((entity?.attributes["supported_features"]?.intValue ?? 0) & 8) != 0
+        let busy = pendingUpdates.contains(entityID) || container.commandClient.isInProgress(entityID: entityID)
+        return VStack(spacing: 0) {
+            Button {
+                confirmation = .install(entityID: entityID, supportsBackup: supportsBackup)
+            } label: {
+                updateActionLabel(inProgress ? "Installation en cours…" : "Installer", symbol: "arrow.down.circle.fill")
             }
-        } else if item.category == .alert,
-                  let notificationID = item.additionalInformation["Identifiant source"] {
+            .disabled(entity == nil || entity?.availability != .available || inProgress || busy)
+            if let version = entity?.skippableUpdateVersion {
+                Divider()
+                Button {
+                    confirmation = .skip(entityID: entityID, version: version)
+                } label: {
+                    updateActionLabel("Ignorer", symbol: "forward.end")
+                }
+                .foregroundStyle(.secondary)
+                .disabled(busy || container.entityStore.syncState != .synchronized
+                    || container.homeAssistantClient.state != .connected)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 2)
+        .glassEffect(.regular, in: .rect(cornerRadius: LayoutTokens.cardRadius))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+    }
+
+    private func updateActionLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+    }
+
+    @ViewBuilder private func alertActionSection(_ item: ActivityItem) -> some View {
+        if item.category == .alert, let notificationID = item.additionalInformation["Identifiant source"] {
             Section("Action") {
                 Button("Acquitter sur Home Assistant", systemImage: "checkmark.circle", role: .destructive) {
                     confirmation = .dismiss(notificationID: notificationID)

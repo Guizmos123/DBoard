@@ -225,12 +225,12 @@ struct HACommandClientTests {
         }
     }
 
-    @Test func mediaPresentationExpandsOnlyForPlayingOrPausedControlPlayer() {
+    @Test func mediaSheetOpensOnlyForPlayingOrPausedControlPlayer() {
         let id = "media_player.control"
         for state in ["playing", "paused", "idle", "off", "standby", "unknown", "unavailable", "buffering"] {
             let entity = HAEntity(entityID: id, state: state, attributes: [:])
-            #expect(HAAppleTVSnapshot(entity: entity, selectedEntityID: id).opensExpanded == ["playing", "paused"].contains(state))
-            #expect(!HAAppleTVSnapshot(entity: entity, selectedEntityID: "media_player.artwork").opensExpanded)
+            #expect(HAAppleTVSnapshot(entity: entity, selectedEntityID: id).canOpenMediaSheet == ["playing", "paused"].contains(state))
+            #expect(!HAAppleTVSnapshot(entity: entity, selectedEntityID: "media_player.artwork").canOpenMediaSheet)
         }
     }
 

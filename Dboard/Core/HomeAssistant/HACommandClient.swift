@@ -41,6 +41,8 @@ nonisolated enum HACommand: Equatable, Sendable {
     case lightTurnOff(entityID: String)
     case switchTurnOn(entityID: String)
     case switchTurnOff(entityID: String)
+    case fanTurnOn(entityID: String)
+    case fanTurnOff(entityID: String)
     case mediaPlayerPower(entityID: String, on: Bool)
     case mediaPlayerTransport(entityID: String, action: HAMediaTransportAction)
     case inputBooleanTurnOff(entityID: String)
@@ -58,7 +60,7 @@ nonisolated enum HACommand: Equatable, Sendable {
     var entityID: String {
         switch self {
         case let .lightTurnOn(id, _), let .lightTurnOff(id), let .switchTurnOn(id),
-             let .switchTurnOff(id), let .inputBooleanTurnOff(id), let .coverOpen(id), let .coverClose(id),
+             let .switchTurnOff(id), let .fanTurnOn(id), let .fanTurnOff(id), let .inputBooleanTurnOff(id), let .coverOpen(id), let .coverClose(id),
              let .sceneTurnOn(id), let .scriptTurnOn(id),
              let .updateInstall(id, _), let .updateSkip(id, _): id
         case let .alarmArmHome(id), let .alarmArmNight(id), let .alarmDisarm(id), let .mediaPlayerPower(id, _), let .mediaPlayerTransport(id, _): id
@@ -529,6 +531,12 @@ final class HACommandClient {
         case .switchTurnOff:
             guard entity.domain == "switch" else { throw HACommandError.incompatibleDomain }
             domain = "switch"; service = "turn_off"; expected = "off"
+        case .fanTurnOn, .fanTurnOff:
+            guard entity.domain == "fan" else { throw HACommandError.incompatibleDomain }
+            guard entity.availability == .available, store.syncState == .synchronized,
+                  ["on", "off"].contains(entity.state) else { throw HACommandError.unavailable }
+            let turnsOn = command == .fanTurnOn(entityID: entity.entityID)
+            domain = "fan"; service = turnsOn ? "turn_on" : "turn_off"; expected = turnsOn ? "on" : "off"
         case let .mediaPlayerPower(_, on):
             guard entity.domain == "media_player" else { throw HACommandError.incompatibleDomain }
             guard entity.availability == .available, store.syncState == .synchronized else { throw HACommandError.unavailable }
@@ -651,8 +659,8 @@ final class HACommandClient {
         switch command {
         case .lightTurnOn: "Allumer"
         case .lightTurnOff: "Éteindre"
-        case .switchTurnOn: "Activer"
-        case .switchTurnOff: "Désactiver"
+        case .switchTurnOn, .fanTurnOn: "Activer"
+        case .switchTurnOff, .fanTurnOff: "Désactiver"
         case let .mediaPlayerPower(id, on):
             id == HAAppleTVSnapshot.entityID
                 ? (on ? "Allumer Apple TV" : "Éteindre Apple TV")

@@ -5,19 +5,12 @@ struct AppleTVMediaSheet: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.dashboardAmbience) private var dashboardAmbience
     @State private var executing = false
     @State private var feedback: String?
     @State private var artwork: HACameraSnapshot?
     @State private var loadedArtwork: ArtworkRequest?
     @State private var isSeeking = false
     @State private var draftPosition = 0.0
-    @State private var selectedDetent: PresentationDetent
-
-    init(opensExpanded: Bool = false) {
-        _selectedDetent = State(initialValue: opensExpanded ? .large : .medium)
-    }
 
     private var selectedEntityID: String { container.homeOverviewPreferences.preferences.mediaPlayerEntityID }
     private var media: HAAppleTVSnapshot { .init(entity: container.entityStore.entity(id: selectedEntityID), selectedEntityID: selectedEntityID) }
@@ -27,6 +20,12 @@ struct AppleTVMediaSheet: View {
     }
     private var motion: Bool { container.homeOverviewPreferences.preferences.contextualAnimations && container.themeManager.allowsMotion(systemReduceMotion: reduceMotion) }
     private var connected: Bool { scenePhase == .active && container.homeAssistantClient.state == .connected && container.entityStore.syncState == .synchronized }
+    private var shouldDismissForPlayback: Bool {
+        guard connected, let session = container.homeAssistantClient.activeSessionID,
+              container.entityStore.sessionID == session else { return false }
+        let current = media
+        return current.isAvailable && !current.canOpenMediaSheet
+    }
     private var busy: Bool { executing || container.commandClient.isInProgress(entityID: selectedEntityID) }
     private struct ArtworkRequest: Equatable {
         let entityID: String
@@ -51,40 +50,28 @@ struct AppleTVMediaSheet: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            ScrollView {
+            ViewThatFits(in: .vertical) {
                 VStack(spacing: 0) {
-                    cover
-                    VStack(spacing: 26) {
-                        VStack(spacing: 6) {
-                            Text(media.sheetTitle).font(.title2.weight(.semibold))
-                                .contentTransition(.interpolate)
-                            Text(media.sheetSubtitle).font(.subheadline).foregroundStyle(.secondary)
-                                .contentTransition(.interpolate)
-                        }
-                        .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                        progress
-                        transportControls
-                        if let command = media.powerCommand {
-                            Button { perform(command) } label: {
-                                Label(media.isOff ? "Allumer" : "Mettre en veille", systemImage: "power")
-                                    .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minHeight: 44)
-                            }
-                            .buttonStyle(.glass).buttonBorderShape(.capsule)
-                            .disabled(!connected || busy)
-                        }
-                        if let feedback {
-                            Text(feedback).font(.caption).foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center).accessibilityLabel(feedback)
-                        }
+                    if currentArtwork != nil {
+                        Spacer(minLength: 0)
+                    } else {
+                        Image(systemName: media.fallbackSymbol)
+                            .font(.system(size: 82, weight: .light))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .padding(.horizontal, 28).padding(.top, 26).padding(.bottom, 32)
-                    .frame(maxWidth: 600).frame(maxWidth: .infinity)
+                    controls.fixedSize(horizontal: false, vertical: true)
                 }
-                .background { cinematicBackground }
+                ScrollView {
+                    controls
+                        .padding(.top, 56)
+                }
             }
-            .ignoresSafeArea(.container, edges: .top)
-            .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                cover.ignoresSafeArea(edges: .bottom)
+            }
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.medium))
@@ -97,7 +84,10 @@ struct AppleTVMediaSheet: View {
                 .padding(.top, 8)
                 .padding(.trailing, 12)
         }
-        .presentationDetents([.medium, .large], selection: $selectedDetent)
+        .presentationDetents([.large])
+        .onChange(of: shouldDismissForPlayback, initial: true) { _, shouldDismiss in
+            if shouldDismiss { dismiss() }
+        }
         .animation(motion ? .easeInOut(duration: 0.3) : nil, value: media.sheetTitle)
         .animation(motion ? .easeInOut(duration: 0.3) : nil, value: media.sheetSubtitle)
         .onChange(of: media.sheetTitle) { _, _ in isSeeking = false; feedback = nil }
@@ -131,68 +121,89 @@ struct AppleTVMediaSheet: View {
         }
     }
 
-    private var cinematicBackground: some View {
-        GeometryReader { geometry in
-            if !reduceTransparency, let image = currentArtwork {
-                let posterHeight = geometry.size.width * CGFloat(image.image.height) / CGFloat(max(1, image.image.width))
-                let totalHeight = max(1, geometry.size.height)
-                let fadeStart = min(1, max(0, (posterHeight - 96) / totalHeight))
-                let textStart = min(1, max(fadeStart, (posterHeight + 24) / totalHeight))
-                let fadeEnd = min(1, max(textStart, (posterHeight + 160) / totalHeight))
-                ZStack {
-                    HomeArtworkAmbience(
-                        artwork: image,
-                        accent: dashboardAmbience?.identity == request.title ? dashboardAmbience?.accent : nil
-                    )
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: fadeStart),
-                            .init(color: Color(uiColor: .systemBackground).opacity(0.94), location: textStart),
-                            .init(color: Color(uiColor: .systemBackground), location: fadeEnd)
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
-            } else {
-                Color(uiColor: .systemBackground)
+    private var controls: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 6) {
+                Text(media.sheetTitle).font(.title2.weight(.semibold))
+                    .contentTransition(.interpolate)
+                Text(media.sheetSubtitle).font(.subheadline).foregroundStyle(.secondary)
+                    .contentTransition(.interpolate)
             }
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            progress
+            transportControls
+            powerControl
+            commandFeedback
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 20)
+        .frame(maxWidth: 600).frame(maxWidth: .infinity)
+        .background {
+            Rectangle()
+                .fill(.regularMaterial)
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 32)
+                        Rectangle()
+                    }
+                }
+                .padding(.top, -32)
+                .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    @ViewBuilder private var powerControl: some View {
+        if let command = media.powerCommand {
+            Button { perform(command) } label: {
+                Label(media.isOff ? "Allumer" : "Mettre en veille", systemImage: "power")
+                    .font(.subheadline.weight(.medium)).padding(.horizontal, 8).frame(minHeight: 44)
+            }
+            .buttonStyle(.glass).buttonBorderShape(.capsule)
+            .disabled(!connected || busy)
+        }
+    }
+
+    @ViewBuilder private var commandFeedback: some View {
+        if let feedback {
+            Text(feedback).font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).accessibilityLabel(feedback)
+        }
     }
 
     private var cover: some View {
-        Group {
+        GeometryReader { geometry in
             if let artwork = currentArtwork {
-                Image(artwork.image, scale: 1, label: Text("Pochette du média"))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
-                    .mask {
-                        if reduceTransparency {
-                            Rectangle()
-                        } else {
-                            // Fade only the bottom edge into the same blurred image
-                            // behind it; the poster remains fitted, sharp and uncropped.
-                            VStack(spacing: 0) {
-                                Rectangle()
-                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 64)
-                            }
-                        }
+                let width = geometry.size.width
+                let height = width * CGFloat(artwork.image.height)
+                    / CGFloat(max(1, artwork.image.width))
+
+                ZStack(alignment: .top) {
+                    // Extend the artwork colours behind the controls when the
+                    // width-fitted image is shorter than the sheet.
+                    if height < geometry.size.height {
+                        Image(artwork.image, scale: 1, label: Text(""))
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: width, height: geometry.size.height)
+                            .clipped()
+                            .blur(radius: 36)
+                            .accessibilityHidden(true)
                     }
-                    .transition(.opacity)
-            } else {
-                ZStack {
-                    Color(uiColor: .secondarySystemGroupedBackground)
-                    Image(systemName: media.fallbackSymbol).font(.system(size: 82, weight: .light))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
+
+                    Image(artwork.image, scale: 1, label: Text("Pochette du média"))
+                        .resizable()
+                        .frame(width: width, height: height)
                 }
-                .aspectRatio(1, contentMode: .fit)
+                .frame(width: width, height: geometry.size.height, alignment: .top)
+                .clipped()
                 .transition(.opacity)
+            } else {
+                Color(uiColor: .secondarySystemGroupedBackground)
             }
         }
-        // The native sheet clips its upper corners; the poster keeps its full ratio.
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipped()
     }
 
     @ViewBuilder private var progress: some View {

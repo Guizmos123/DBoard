@@ -20,13 +20,12 @@ struct AboutView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    DboardIconView(
-                        icon: .system("house.fill"),
-                        size: .large,
-                        semanticColor: .climate,
-                        state: .active,
-                        accessibilityLabel: "Dboard"
-                    )
+                    Image(.aboutAppLogo)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 30, height: 30)
+                        .clipShape(.rect(cornerRadius: 7))
+                        .accessibilityHidden(true)
                     Text("Dboard").font(.title2.bold())
                     Text("Votre maison, simplement.")
                         .foregroundStyle(.secondary)

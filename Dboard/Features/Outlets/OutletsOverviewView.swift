@@ -17,7 +17,7 @@ struct OutletsOverviewView: View {
             Section {
                 if outletIDs.isEmpty {
                     ContentUnavailableView("Aucune prise configurée", systemImage: "powerplug",
-                        description: Text("Ajoutez vos prises dans Paramètres > Sources & entités > Prises."))
+                        description: Text("Ajoutez vos prises et ventilateurs dans Paramètres > Sources & entités > Prises."))
                         .listRowBackground(Color.clear)
                 } else {
                     ForEach(outletIDs, id: \.self) { id in
@@ -62,12 +62,13 @@ private struct OutletCard: View {
         return OutletPowerAssociation.watts(from: sensor)
     }
     private var entity: HAEntity? { container.entityStore.entity(id: entityID) }
+    private var isFan: Bool { entityID.hasPrefix("fan.") }
     private var busy: Bool { executing || container.commandClient.isInProgress(entityID: entityID) }
     private var canControl: Bool {
         container.entityStore.syncState == .synchronized
             && container.homeAssistantClient.state == .connected
             && container.homeOverviewPreferences.preferences.configuredOutletIDs.contains(entityID)
-            && entity?.domain == "switch" && entity?.availability == .available
+            && (entity?.domain == "switch" || entity?.domain == "fan") && entity?.availability == .available
             && ["on", "off"].contains(entity?.state ?? "") && !busy
     }
 
@@ -76,11 +77,11 @@ private struct OutletCard: View {
         let name = source?.friendlyName ?? entityID
         let isOn = source?.state == "on"
         let unavailable = source?.availability == .unavailable
-        let state = unavailable ? "Indisponible" : isOn ? "Activée" : source?.state == "off" ? "Désactivée" : "Inconnu"
+        let state = unavailable ? "Indisponible" : isOn ? (isFan ? "Activé" : "Activée") : source?.state == "off" ? (isFan ? "Désactivé" : "Désactivée") : "Inconnu"
         let tint = SemanticColor.lighting.color(for: colorScheme)
         PowerCardSurface(isOn: isOn, isUnavailable: unavailable, tint: tint) {
             HStack(spacing: 12) {
-                Image(systemName: unavailable ? "wifi.slash" : "powerplug.fill")
+                Image(systemName: unavailable ? "wifi.slash" : (isFan ? "fan.fill" : "powerplug.fill"))
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(isOn ? tint : .secondary)
                     .frame(minWidth: 44, minHeight: 44).accessibilityHidden(true)
@@ -128,12 +129,18 @@ private struct OutletCard: View {
             // Revalidate the latest source at invocation; no optimistic state is stored.
             guard container.entityStore.syncState == .synchronized,
                   container.homeAssistantClient.state == .connected,
-                  let current = entity, current.domain == "switch", current.availability == .available,
+                  let current = entity, current.availability == .available,
                   container.homeOverviewPreferences.preferences.configuredOutletIDs.contains(entityID),
                   ["on", "off"].contains(current.state),
                   !container.commandClient.isInProgress(entityID: entityID) else { return }
-            let command: HACommand = current.state == "on"
-                ? .switchTurnOff(entityID: entityID) : .switchTurnOn(entityID: entityID)
+            let command: HACommand
+            switch (current.domain, current.state) {
+            case ("switch", "on"): command = .switchTurnOff(entityID: entityID)
+            case ("switch", "off"): command = .switchTurnOn(entityID: entityID)
+            case ("fan", "on"): command = .fanTurnOff(entityID: entityID)
+            case ("fan", "off"): command = .fanTurnOn(entityID: entityID)
+            default: return
+            }
             await container.commandClient.execute(command)
         }
     }

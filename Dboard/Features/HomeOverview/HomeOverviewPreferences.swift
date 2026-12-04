@@ -126,7 +126,8 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     var configuredOutletIDs: [String] {
         var seen = Set<String>()
         return selectedOutletIDs.filter {
-            $0.hasPrefix("switch.") && HAOperationalEntityScope.isValidEntityID($0) && seen.insert($0).inserted
+            ($0.hasPrefix("switch.") || $0.hasPrefix("fan."))
+                && HAOperationalEntityScope.isValidEntityID($0) && seen.insert($0).inserted
         }
     }
     var includedLightIDs: [String] = []
@@ -138,6 +139,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
     var defaultCameraID = "camera.doorbell_high"
     var automaticallyFocusesDetectedCamera = true
     var detectionHighlightSeconds = 15
+    var automaticallyAdvancesSlides = true
     var contextualAnimations = true
 
     static let defaults = Self()
@@ -182,7 +184,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         case additionalOpeningIDs, cameraAssociations, defaultCameraID
         case selectedOutletIDs, outletPowerAssociations
         case includedLightIDs, excludedLightIDs, includedDoorIDs, includedWindowIDs
-        case automaticallyFocusesDetectedCamera, detectionHighlightSeconds, contextualAnimations
+        case automaticallyFocusesDetectedCamera, detectionHighlightSeconds, automaticallyAdvancesSlides, contextualAnimations
     }
 
     init(from decoder: Decoder) throws {
@@ -230,6 +232,7 @@ nonisolated struct HomeOverviewPreferences: Codable, Equatable, Sendable {
         defaultCameraID = try values.decodeIfPresent(String.self, forKey: .defaultCameraID) ?? defaultCameraID
         automaticallyFocusesDetectedCamera = try values.decodeIfPresent(Bool.self, forKey: .automaticallyFocusesDetectedCamera) ?? automaticallyFocusesDetectedCamera
         detectionHighlightSeconds = try values.decodeIfPresent(Int.self, forKey: .detectionHighlightSeconds) ?? detectionHighlightSeconds
+        automaticallyAdvancesSlides = try values.decodeIfPresent(Bool.self, forKey: .automaticallyAdvancesSlides) ?? automaticallyAdvancesSlides
         contextualAnimations = try values.decodeIfPresent(Bool.self, forKey: .contextualAnimations) ?? contextualAnimations
         if !Self.allowedDetectionDurations.contains(detectionHighlightSeconds) { detectionHighlightSeconds = 30 }
     }
@@ -291,7 +294,7 @@ final class HomeOverviewPreferencesStore {
             \.showsSlideEnergy, \.showsSlideVehicle, \.showsSlideCalendar, \.showsSlideMedia,
             \.showsSlideCamera, \.showsSlideOpenings, \.showsSlideProblems, \.showsLights,
             \.showsOpenings, \.showsAlarm, \.showsCameras, \.showsWeather, \.showsIndoorClimate,
-            \.showsEnergy, \.showsAdditionalOpenings, \.contextualAnimations
+            \.showsEnergy, \.showsAdditionalOpenings, \.automaticallyAdvancesSlides, \.contextualAnimations
         ]
         for flag in flags { copy[keyPath: flag] = defaults[keyPath: flag] }
         copy.slideOrder = defaults.slideOrder

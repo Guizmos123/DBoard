@@ -28,6 +28,7 @@ struct HomeOverviewSettingsView: View {
             NavigationLink("Comportement") {
                 Form {
                     Section("Comportement") {
+                        preferenceToggle("Slideshow", \.automaticallyAdvancesSlides)
                         preferenceToggle("Animations contextuelles", \.contextualAnimations)
                         preferenceToggle("Garage et portail", \.showsAdditionalOpenings)
                     }

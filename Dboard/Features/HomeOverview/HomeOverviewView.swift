@@ -71,7 +71,11 @@ struct HomeOverviewView: View {
                             HomeDashboardVerticalLayout(minimumHeight: max(0, viewport.size.height - 2 * 12 - 2 * 18)) {
                                 if !slides.isEmpty {
                                     HomeOverviewObservedContent {
-                                        HomeLivingCarousel(slides: slides, active: livingMotion, resourcesActive: isOverviewVisible && panelVisible && scenePhase == .active && detail == nil) { slide in
+                                        HomeLivingCarousel(
+                                            slides: slides,
+                                            autoAdvanceEnabled: preferences.automaticallyAdvancesSlides && container.themeManager.animationsEnabled,
+                                            resourcesActive: livingResourcesActive
+                                        ) { slide in
                                             HomeOverviewObservedContent { carouselSlide(slide) }
                                         }
                                     }
@@ -152,9 +156,11 @@ struct HomeOverviewView: View {
         .animation(allowsMotion ? AnimationTokens.state : nil, value: store.focusedCamera)
     }
 
-    private var livingMotion: Bool {
-        allowsMotion && isOverviewVisible && panelVisible && scenePhase == .active && detail == nil
+    private var livingResourcesActive: Bool {
+        isOverviewVisible && panelVisible && scenePhase == .active && detail == nil
     }
+
+    private var livingMotion: Bool { allowsMotion && livingResourcesActive }
 
     private var sceneAccent: Color {
         switch globalLevel {
@@ -262,7 +268,14 @@ struct HomeOverviewView: View {
                     customContent: AnyView(HomeProblemsSlideContent(state: problems)))
             }.buttonStyle(HomeLivingPressStyle()).accessibilityHint("Afficher tous les problèmes")
         case .media:
-            Button { detail = .media } label: {
+            Button {
+                let id = preferences.mediaPlayerEntityID
+                let snapshot = HAAppleTVSnapshot(entity: entity(id), selectedEntityID: id)
+                guard container.homeAssistantClient.state == .connected,
+                      container.entityStore.syncState == .synchronized,
+                      snapshot.canOpenMediaSheet else { return }
+                detail = .media
+            } label: {
                 HomeSlideScene(category: "Média", headline: "", supporting: "", footnote: "",
                     symbol: "play.rectangle.fill", accent: .purple,
                     customContent: AnyView(HomeMediaSlideContent()))
@@ -554,10 +567,7 @@ struct HomeOverviewView: View {
     @ViewBuilder private func detailSheet(_ item: HomeOverviewDetail) -> some View {
         switch item {
         case .problems: HomeProblemsSheet(state: problems)
-        case .media:
-            let id = preferences.mediaPlayerEntityID
-            let snapshot = HAAppleTVSnapshot(entity: entity(id), selectedEntityID: id)
-            AppleTVMediaSheet(opensExpanded: container.entityStore.syncState == .synchronized && snapshot.opensExpanded)
+        case .media: AppleTVMediaSheet()
         case .additionalOpenings:
             HomeOpeningsDetailView(entities: Array(Set(preferences.additionalOpeningIDs.filter { !$0.isEmpty })).sorted().map { id in
                 let source = entity(id)
@@ -1491,6 +1501,9 @@ private struct HomeSlideScene: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let headerImage {
                     Image(headerImage).resizable().scaledToFit()
+                        .visualEffect { image, geometry in
+                            image.scaleEffect(1.10).offset(x: geometry.size.width * 0.20)
+                        }
                         .frame(width: 153, height: symbolSize * 1.18)
                         .frame(width: 153, height: symbolSize)
                         .offset(x: 6)
@@ -1615,7 +1628,7 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var initialPageHeight = 240
     let slides: [HomeLivingSlide]
-    let active: Bool
+    let autoAdvanceEnabled: Bool
     let resourcesActive: Bool
     @ViewBuilder let content: (HomeLivingSlide) -> SlideContent
     @State private var carouselVisible = false
@@ -1632,7 +1645,7 @@ private struct HomeLivingCarousel<SlideContent: View>: View {
     }
 
     private var playback: Playback {
-        Playback(active: active && carouselVisible && !voiceOver && !reduceMotion && !dynamicTypeSize.isAccessibilitySize && slides.count > 1,
+        Playback(active: autoAdvanceEnabled && resourcesActive && carouselVisible && !voiceOver && !reduceMotion && !dynamicTypeSize.isAccessibilitySize && slides.count > 1,
                  slides: slides, manual: manualScrolling, resumeAt: resumeAt)
     }
 
