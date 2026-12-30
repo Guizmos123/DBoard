@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Dboard
 
@@ -109,6 +110,62 @@ struct HomeOverviewTests {
     func alarmStatesAreDeterministic(state: String, level: HomeOverviewLevel) {
         let summary = HomeOverviewStore().alarm(entityID: "alarm_control_panel.alarmo", entities: dictionary([entity("alarm_control_panel.alarmo", state)]))
         #expect(summary.level == level)
+    }
+
+    @Test(arguments: [
+        ("armed_home", HomeAlarmPresentation.home, "Alarme activée · Présence", false),
+        ("armed_away", .away, "Alarme activée · Absence", false),
+        ("armed_night", .night, "Alarme activée · Nuit", false),
+        ("armed_vacation", .vacation, "Alarme activée · Vacances", false),
+        ("armed_custom_bypass", .customBypass, "Alarme activée · Personnalisée", false),
+        ("arming", .arming, "Armement en cours", true),
+        ("pending", .pending, "Alarme · Temporisation", true),
+        ("triggered", .triggered, "Alarme déclenchée", true)
+    ])
+    func alarmDecorationReflectsConfirmedMode(state: String, expected: HomeAlarmPresentation, label: String, pulses: Bool) {
+        let presentation = HomeAlarmPresentation(state: state, isConfirmed: true, isVisible: true)
+        #expect(presentation == expected)
+        #expect(presentation?.label == label)
+        #expect(presentation?.pulses == pulses)
+        #expect(HomeAlarmPresentation(state: state, isConfirmed: false, isVisible: true) == nil)
+        #expect(HomeAlarmPresentation(state: state, isConfirmed: true, isVisible: false) == nil)
+    }
+
+    @Test(arguments: ["disarmed", "missing", "unknown", "unavailable", "unexpected_state"])
+    func inactiveOrUnknownAlarmNeverShowsAnArmedDecoration(state: String) {
+        #expect(HomeAlarmPresentation(state: state, isConfirmed: true, isVisible: true) == nil)
+    }
+
+    @Test func alarmBadgeStaysInsideExistingDashboardMargins() {
+        #expect(-HomeAlarmBadgeLayout.topOffset <= HomeAlarmBadgeLayout.outerPadding)
+        #expect(HomeAlarmBadgeLayout.topOffset + HomeAlarmBadgeLayout.height <= HomeAlarmBadgeLayout.surfacePadding)
+    }
+
+    @Test func alarmOverlayDoesNotChangeDashboardMeasuredSize() {
+        for scheme in [ColorScheme.light, .dark] {
+            for width in [CGFloat(320), 390, 430] {
+                func measure(_ presentation: HomeAlarmPresentation?) -> CGSize {
+                    let view = HomeDashboardSurface(alarmPresentation: presentation) {
+                        VStack(spacing: 18) {
+                            Color.clear.frame(height: 240)
+                            Color.clear.frame(height: 180)
+                            Color.clear.frame(height: 70)
+                        }
+                    }
+                    .environment(\.colorScheme, scheme)
+                    let host = UIHostingController(rootView: view)
+                    return host.sizeThatFits(in: CGSize(width: width, height: 900))
+                }
+
+                let baseline = measure(nil)
+                #expect(baseline.height > 0)
+                for presentation in HomeAlarmPresentation.allCases {
+                    let size = measure(presentation)
+                    #expect(abs(size.width - baseline.width) < 0.5)
+                    #expect(abs(size.height - baseline.height) < 0.5)
+                }
+            }
+        }
     }
 
     @Test func simultaneousCameraTransitionsUseStablePriority() {

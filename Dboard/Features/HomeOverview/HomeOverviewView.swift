@@ -34,6 +34,14 @@ struct HomeOverviewView: View {
     private var openings: HomeCountSummary { store.openings(preferences: preferences, entities: openingEntities) }
     private var alarm: HomeAlarmSummary { store.alarm(entityID: preferences.alarmEntityID, entities: container.entityStore.projection(ids: [preferences.alarmEntityID])) }
     private var allowsMotion: Bool { preferences.contextualAnimations && container.themeManager.allowsMotion(systemReduceMotion: reduceMotion) }
+    private var alarmStateConfirmed: Bool {
+        container.homeAssistantClient.state == .connected
+            && container.entityStore.syncState == .synchronized
+            && container.entityStore.sessionID == container.homeAssistantClient.activeSessionID
+    }
+    private var alarmPresentation: HomeAlarmPresentation? {
+        HomeAlarmPresentation(state: alarm.state, isConfirmed: alarmStateConfirmed, isVisible: preferences.showsAlarm)
+    }
 
     var body: some View {
         HomeAtmosphericBackground(
@@ -67,8 +75,8 @@ struct HomeOverviewView: View {
                 .padding(.bottom, 7)
                 GeometryReader { viewport in
                     ScrollView {
-                        HomeDashboardSurface {
-                            HomeDashboardVerticalLayout(minimumHeight: max(0, viewport.size.height - 2 * 12 - 2 * 18)) {
+                        HomeDashboardSurface(alarmPresentation: alarmPresentation, animateAlarm: livingMotion) {
+                            HomeDashboardVerticalLayout(minimumHeight: max(0, viewport.size.height - 2 * HomeAlarmBadgeLayout.outerPadding - 2 * HomeAlarmBadgeLayout.surfacePadding)) {
                                 if !slides.isEmpty {
                                     HomeOverviewObservedContent {
                                         HomeLivingCarousel(
@@ -99,7 +107,7 @@ struct HomeOverviewView: View {
                         }
                         .onScrollVisibilityChange(threshold: 0.1) { panelVisible = $0 }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, HomeAlarmBadgeLayout.outerPadding)
                     }
                     .scrollIndicators(.hidden)
                     .scrollEdgeEffectHidden(true, for: .top)
@@ -407,24 +415,34 @@ struct HomeOverviewView: View {
     }
 
     private var alarmModule: some View {
-        Button { detail = .alarm } label: {
+        let presentation = alarmPresentation
+        return Button { detail = .alarm } label: {
             Image(systemName: "shield.fill")
-                .font(.title3.weight(.medium)).foregroundStyle(alarmShieldColor)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(presentation?.color(for: colorScheme) ?? alarmShieldColor)
                 .symbolEffect(.bounce, value: alarm.state)
                 .frame(width: max(44, headerBubbleHeight), height: max(44, headerBubbleHeight))
                 .glassEffect(.regular.interactive(), in: .circle)
+                .overlay {
+                    if let presentation {
+                        HomeActiveGlow(shape: Circle(), color: presentation.color(for: colorScheme))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                }
                 .contentShape(.circle)
         }
         .buttonStyle(HomeLivingPressStyle())
-        .accessibilityLabel("Sécurité : " + alarm.label)
+        .accessibilityLabel("Sécurité : " + (alarmStateConfirmed ? (presentation?.label ?? alarm.label) : "État non confirmé"))
         .accessibilityHint("Afficher le détail de l’alarme")
     }
 
     private var alarmShieldColor: Color {
+        guard alarmStateConfirmed else { return .gray }
         switch alarm.state {
-        case "armed_home", "armed_away", "armed_night", "armed_vacation", "armed_custom_bypass": .green
-        case "disarmed", "triggered": .red
-        default: .gray
+        case "disarmed", "triggered": return .red
+        default: return .gray
         }
     }
 
@@ -998,18 +1016,193 @@ private struct HomeIndicatorLayout: Layout {
     }
 }
 
-/// One native glass surface; the Apple TV ambient backdrop stays behind the dashboard UI.
-/// Native glass retains the global background's natural material rendering.
-private struct HomeDashboardSurface<Content: View>: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @ViewBuilder let content: Content
+/// Presentation only: a status must belong to the currently synchronized HA session.
+nonisolated enum HomeAlarmPresentation: String, CaseIterable, Sendable {
+    case home = "armed_home"
+    case away = "armed_away"
+    case night = "armed_night"
+    case vacation = "armed_vacation"
+    case customBypass = "armed_custom_bypass"
+    case arming, pending, triggered
+
+    init?(state: String, isConfirmed: Bool, isVisible: Bool) {
+        guard isConfirmed, isVisible else { return nil }
+        self.init(rawValue: state)
+    }
+
+    var label: String {
+        switch self {
+        case .home: "Alarme activée · Présence"
+        case .away: "Alarme activée · Absence"
+        case .night: "Alarme activée · Nuit"
+        case .vacation: "Alarme activée · Vacances"
+        case .customBypass: "Alarme activée · Personnalisée"
+        case .arming: "Armement en cours"
+        case .pending: "Alarme · Temporisation"
+        case .triggered: "Alarme déclenchée"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .home: "house.fill"
+        case .away: "shield.fill"
+        case .night: "moon.stars.fill"
+        case .vacation: "suitcase.fill"
+        case .customBypass: "shield.lefthalf.filled"
+        case .arming, .pending: "clock.fill"
+        case .triggered: "exclamationmark.shield.fill"
+        }
+    }
+
+    var pulses: Bool {
+        self == .arming || self == .pending || self == .triggered
+    }
+
+    @MainActor func color(for scheme: ColorScheme) -> Color {
+        let dark = scheme == .dark
+        switch self {
+        case .home: return dark ? Color(red: 0.30, green: 0.66, blue: 1) : .blue
+        case .away: return dark ? Color(red: 1, green: 0.32, blue: 0.40) : Color(red: 0.85, green: 0.12, blue: 0.22)
+        case .night: return dark ? Color(red: 0.72, green: 0.59, blue: 1) : .indigo
+        case .vacation: return .teal
+        case .customBypass: return .purple
+        case .arming, .pending: return .orange
+        case .triggered: return .red
+        }
+    }
+}
+
+/// Shared with the existing viewport calculation: the badge straddles the top edge,
+/// fitting in the original outer and inner margins regardless of the visible blocks.
+enum HomeAlarmBadgeLayout {
+    static let outerPadding: CGFloat = 12
+    static let surfacePadding: CGFloat = 18
+    static let height: CGFloat = 26
+    static let topOffset: CGFloat = -10
+}
+
+/// Draw only the outline, never the card contents or their glass. The two independent
+/// blurred strokes provide a near glow and a wider halo, plus a crisp active contour.
+private struct HomeActiveGlow<Outline: InsettableShape>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let shape: Outline
+    let color: Color
+    var intensity: Double = 1
 
     var body: some View {
-        let dashboard = content.padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        if reduceTransparency {
-            dashboard.background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28))
-        } else {
-            dashboard.glassEffect(.regular, in: .rect(cornerRadius: 28))
+        let dark = colorScheme == .dark
+        ZStack {
+            shape.stroke(color.opacity(dark ? 0.55 : 0.30), lineWidth: 7)
+                .blur(radius: dark ? 12 : 9)
+                .opacity(intensity)
+            shape.stroke(color.opacity(dark ? 0.90 : 0.65), lineWidth: 4)
+                .blur(radius: dark ? 4 : 3)
+                .opacity(intensity)
+            shape.strokeBorder(color.opacity(dark ? 0.80 : 0.55), lineWidth: 1)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HomeAlarmBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let presentation: HomeAlarmPresentation
+
+    var body: some View {
+        let tint = presentation.color(for: colorScheme)
+        let label = Label {
+            Text(presentation.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+        } icon: {
+            Image(systemName: presentation.symbol)
+                .foregroundStyle(tint)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.primary)
+        // The shield retains the full accessible status at all Dynamic Type sizes.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, 12)
+        .frame(height: HomeAlarmBadgeLayout.height)
+        Group {
+            if reduceTransparency {
+                label.background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            } else {
+                label.glassEffect(.regular, in: Capsule())
+            }
+        }
+        .overlay {
+            Capsule().strokeBorder(tint.opacity(colorScheme == .dark ? 0.80 : 0.55), lineWidth: 1)
+        }
+        .padding(.horizontal, 8)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct HomeAlarmDashboardDecoration: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let presentation: HomeAlarmPresentation
+    let animateAlarm: Bool
+
+    var body: some View {
+        Group {
+            if presentation.pulses && animateAlarm {
+                // Only transient/triggered states request animation frames.
+                TimelineView(.animation(minimumInterval: 0.1)) { context in
+                    let phase = context.date.timeIntervalSinceReferenceDate * .pi / 1.4
+                    glow(intensity: 0.80 + 0.20 * sin(phase))
+                }
+            } else {
+                glow(intensity: 1)
+            }
+        }
+        .overlay(alignment: .top) {
+            HomeAlarmBadge(presentation: presentation)
+                .offset(y: HomeAlarmBadgeLayout.topOffset)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func glow(intensity: Double) -> some View {
+        HomeActiveGlow(shape: RoundedRectangle(cornerRadius: 28),
+                       color: presentation.color(for: colorScheme), intensity: intensity)
+    }
+}
+
+/// One native glass surface; the Apple TV ambient backdrop stays behind the dashboard UI.
+/// The alarm is an overlay, not a measured block of HomeDashboardVerticalLayout.
+struct HomeDashboardSurface<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let alarmPresentation: HomeAlarmPresentation?
+    let animateAlarm: Bool
+    let content: Content
+
+    init(alarmPresentation: HomeAlarmPresentation? = nil, animateAlarm: Bool = false,
+         @ViewBuilder content: () -> Content) {
+        self.alarmPresentation = alarmPresentation
+        self.animateAlarm = animateAlarm
+        self.content = content()
+    }
+
+    var body: some View {
+        let dashboard = content.padding(HomeAlarmBadgeLayout.surfacePadding).frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if reduceTransparency {
+                dashboard.background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28))
+            } else {
+                dashboard.glassEffect(.regular, in: .rect(cornerRadius: 28))
+            }
+        }
+        .overlay {
+            if let alarmPresentation {
+                HomeAlarmDashboardDecoration(presentation: alarmPresentation, animateAlarm: animateAlarm)
+                    .transition(.opacity)
+            }
         }
     }
 }
@@ -1126,7 +1319,6 @@ private extension HomeCountSummary {
 }
 
 private struct HomeCountModule: View {
-    @Environment(\.colorScheme) private var colorScheme
     let summary: HomeCountSummary
     let symbol: String
     let glowColor: Color
@@ -1141,12 +1333,7 @@ private struct HomeCountModule: View {
                 accent: (summary.activeCount ?? 0) > 0 ? (activeAccent ?? summary.homeIndicatorColor) : summary.homeIndicatorColor
             )
         }
-        .buttonStyle(HomeDashboardCardStyle())
-        .shadow(
-            color: (summary.activeCount ?? 0) > 0
-                ? glowColor.opacity(colorScheme == .dark ? 0.70 : 0.60) : .clear,
-            radius: 7, x: 0, y: 0
-        )
+        .buttonStyle(HomeDashboardCardStyle(activeGlow: (summary.activeCount ?? 0) > 0 ? glowColor : nil))
         .accessibilityElement(children: .combine)
         .accessibilityHint("Afficher le détail des \(summary.title.lowercased())")
     }
@@ -1207,6 +1394,11 @@ private struct HomeDashboardReading: View {
 private struct HomeDashboardCardStyle: ButtonStyle {
     @Environment(AppContainer.self) private var container
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let activeGlow: Color?
+
+    init(activeGlow: Color? = nil) {
+        self.activeGlow = activeGlow
+    }
 
     private var motion: Bool {
         container.homeOverviewPreferences.preferences.contextualAnimations && container.themeManager.allowsMotion(systemReduceMotion: reduceMotion)
@@ -1217,6 +1409,12 @@ private struct HomeDashboardCardStyle: ButtonStyle {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(.rect(cornerRadius: 18))
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+            .overlay {
+                if let activeGlow {
+                    HomeActiveGlow(shape: RoundedRectangle(cornerRadius: 18), color: activeGlow)
+                        .transition(.opacity)
+                }
+            }
             .scaleEffect(motion && configuration.isPressed ? 0.975 : 1)
             .opacity(configuration.isPressed ? 0.92 : 1)
             .animation(motion ? (configuration.isPressed ? .easeOut(duration: 0.1) : .spring(response: 0.38, dampingFraction: 0.78)) : nil, value: configuration.isPressed)
